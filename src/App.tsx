@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  AlertCircle, ArrowRight, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
+  AlertCircle, ArrowRight, BrainCircuit, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
   FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
   ShieldCheck, Sun, X,
 } from 'lucide-react'
@@ -139,6 +139,10 @@ function App() {
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
   const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
+  const [searchMode, setSearchMode] = useState<'keyword' | 'semantic'>('keyword')
+  const [semanticStatus, setSemanticStatus] = useState<RecallXSemanticStatus>({ model_name: 'BAAI/bge-small-en-v1.5', status: 'disabled', indexed_files: 0, total_files: 0, passage_count: 0, error: null })
+  const [semanticJobId, setSemanticJobId] = useState('')
+  const [semanticBusy, setSemanticBusy] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
   const [previewingFileId, setPreviewingFileId] = useState(0)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -157,8 +161,11 @@ function App() {
         setServiceOnline(value)
         if (!value) return
         try {
-          const saved = await window.recallx!.listFolders()
-          if (alive) setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
+          const [saved, semantic] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus()])
+          if (alive) {
+            setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
+            setSemanticStatus(semantic)
+          }
         } catch {
           if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
         }
@@ -178,6 +185,7 @@ function App() {
         setScan(next)
         setFolders(current => current.map(folder => folder.folderId === activeFolderId ? { ...folder, scan: next } : folder))
         if (['complete', 'cancelled', 'error'].includes(next.status)) {
+          if (next.status === 'complete') void window.recallx!.getSemanticStatus().then(setSemanticStatus).catch(() => {})
           setScanId('')
         } else {
           timer = window.setTimeout(poll, 600)
@@ -192,6 +200,30 @@ function App() {
     void poll()
     return () => { active = false; window.clearTimeout(timer) }
   }, [scanId, activeFolderId])
+
+  useEffect(() => {
+    if (!semanticJobId || !window.recallx) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const job = await window.recallx!.getSemanticIndexJob(semanticJobId)
+        if (!active) return
+        setSemanticStatus(current => ({ ...current, status: job.status === 'complete' ? 'ready' : job.status === 'failed' ? 'failed' : 'indexing', indexed_files: job.indexed_files, total_files: job.total_files, passage_count: job.passage_count, error: job.error || null }))
+        if (job.status === 'complete' || job.status === 'failed') {
+          setSemanticJobId('')
+          setSemanticStatus(await window.recallx!.getSemanticStatus())
+        } else timer = window.setTimeout(poll, 900)
+      } catch (reason) {
+        if (active) {
+          setError(reason instanceof Error ? reason.message : 'Semantic indexing stopped unexpectedly.')
+          setSemanticJobId('')
+        }
+      }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [semanticJobId])
 
   const selectedFolder = folders.find(folder => folder.folderId === activeFolderId)
   const scanRunning = Boolean(scan && ['queued', 'scanning', 'cancelling'].includes(scan.status))
@@ -244,7 +276,7 @@ function App() {
       return
     }
     setSearchLoading(true)
-    try { setSearchResults(await window.recallx.searchFiles(query, searchFilters)) }
+    try { setSearchResults(await runSearch(query, searchFilters, searchMode)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
     finally { setSearchLoading(false) }
   }
@@ -254,9 +286,38 @@ function App() {
     if (!searchSubmittedQuery || !window.recallx) return
     setSearchLoading(true)
     setError('')
-    try { setSearchResults(await window.recallx.searchFiles(searchSubmittedQuery, next)) }
+    try { setSearchResults(await runSearch(searchSubmittedQuery, next, searchMode)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The filters could not be applied.') }
     finally { setSearchLoading(false) }
+  }
+
+  async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' = searchMode) {
+    if (!window.recallx) throw new Error('Search is available in the RecallX desktop app.')
+    return mode === 'semantic'
+      ? window.recallx.semanticSearch(query, filters)
+      : window.recallx.searchFiles(query, filters)
+  }
+
+  async function updateSearchMode(mode: 'keyword' | 'semantic') {
+    setSearchMode(mode)
+    if (!searchSubmittedQuery || !window.recallx) return
+    setSearchLoading(true)
+    setError('')
+    try { setSearchResults(await runSearch(searchSubmittedQuery, searchFilters, mode)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not be completed.') }
+    finally { setSearchLoading(false) }
+  }
+
+  async function startSemanticIndex() {
+    if (!window.recallx) return
+    setSemanticBusy(true)
+    setError('')
+    try {
+      const job = await window.recallx.startSemanticIndex()
+      setSemanticStatus(current => ({ ...current, status: 'indexing', error: null }))
+      setSemanticJobId(job.job_id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The local meaning index could not be started.') }
+    finally { setSemanticBusy(false) }
   }
 
   async function openImagePreview(result: RecallXSearchResult) {
@@ -299,8 +360,8 @@ function App() {
       <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : page === 'folders' ? 'My folders' : 'Search'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 6 · SCREENSHOT OCR</span></section>
-          <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 7 · MEMORY SEARCH</span></section>
+          <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
           <section className="steps-section"><div className="section-heading"><div><p className="section-kicker">SIMPLE BY DESIGN</p><h2>Here’s how RecallX works</h2><p className="section-description">No setup wizard, no cloud account. Just three small steps.</p></div></div><div className="steps-grid">
@@ -312,6 +373,12 @@ function App() {
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
+          <div className="search-mode-row"><span className="mode-label">SEARCH MODE</span><div className="search-mode-switch" role="group" aria-label="Search mode"><button type="button" className={searchMode === 'keyword' ? 'selected' : ''} aria-pressed={searchMode === 'keyword'} onClick={() => void updateSearchMode('keyword')}>Keywords</button><button type="button" className={searchMode === 'semantic' ? 'selected' : ''} aria-pressed={searchMode === 'semantic'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Find passages by meaning' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('semantic')}><BrainCircuit size={15} />Meaning</button></div><span className="mode-note">{searchMode === 'semantic' ? 'Find related ideas, even when the words differ.' : 'Exact words, phrases, and prefixes.'}</span></div>
+          <section className={`semantic-card semantic-${semanticStatus.status}`} aria-live="polite">
+            <span className="semantic-icon"><BrainCircuit size={18} /></span><div className="semantic-copy"><strong>{semanticStatus.status === 'ready' ? 'Meaning search is ready' : semanticStatus.status === 'indexing' ? 'Building your local meaning index' : semanticStatus.status === 'failed' ? 'Meaning search needs attention' : semanticStatus.status === 'needs_refresh' ? 'Refresh your meaning index' : 'Search by meaning, privately'}</strong><p>{semanticStatus.status === 'ready' ? `${semanticStatus.indexed_files.toLocaleString()} files · ${semanticStatus.passage_count.toLocaleString()} passages · works offline on this device.` : semanticStatus.status === 'indexing' ? semanticStatus.indexed_files ? `Preparing ${semanticStatus.indexed_files.toLocaleString()} of ${semanticStatus.total_files.toLocaleString()} files.` : 'Preparing the local model. The first download can take a few minutes.' : semanticStatus.status === 'failed' ? semanticStatus.error || 'The model could not be prepared. You can retry when ready.' : semanticStatus.status === 'needs_refresh' ? 'New or changed files were found. Refresh to include them in meaning search.' : semanticStatus.total_files ? 'The model downloads once. Your document contents stay on this device as RecallX builds a meaning index.' : 'Add and scan a folder first. Meaning search uses the text already indexed on this device.'}</p>
+              {semanticStatus.status === 'indexing' && <div className="semantic-progress"><span className={semanticStatus.indexed_files ? '' : 'indeterminate'} style={{ width: semanticStatus.indexed_files ? `${Math.min(100, semanticStatus.indexed_files / Math.max(semanticStatus.total_files, 1) * 100)}%` : undefined }} /></div>}
+            </div>{semanticStatus.status !== 'indexing' && <button className="semantic-action" type="button" onClick={() => void startSemanticIndex()} disabled={semanticBusy || scanRunning || !semanticStatus.total_files}>{semanticBusy ? 'Starting…' : semanticStatus.status === 'ready' ? 'Refresh index' : semanticStatus.status === 'failed' ? 'Retry' : semanticStatus.status === 'needs_refresh' ? 'Refresh index' : 'Build index'}<ArrowRight size={14} /></button>}
+          </section>
           {searchSubmittedQuery && <section className="search-filter-panel" aria-label="Search filters">
             <div className="filter-panel-heading"><span className="filter-heading-icon"><Search size={15} /></span><div><strong>Refine your results</strong><small>Choose where to look and how to sort matches.</small></div><button type="button" className="clear-filters" onClick={() => void updateSearchFilters({ sort: 'relevance' })}>Clear filters</button></div>
             <div className="search-filter-controls">
@@ -323,9 +390,9 @@ function App() {
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} />
         </> : <>
-          <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={17} /> Add a folder</button></section>
+          <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          {!folders.length ? <section className="empty-library"><div className="empty-library-icon"><Folder size={28} /></div><h2>Your library is ready when you are</h2><p>Choose a folder to see its file names, types, sizes, and dates here.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} /> Choose your first folder<ArrowRight size={16} /></button></section> : <>
+          {!folders.length ? <section className="empty-library"><div className="empty-library-icon"><Folder size={28} /></div><h2>Your library is ready when you are</h2><p>Choose a folder to see its file names, types, sizes, and dates here.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} /> Choose your first folder<ArrowRight size={16} /></button></section> : <>
             <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className="folder-row-status">{folder.scan?.status === 'complete' ? <><Check size={15} /> Scanned</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
             {scan && <ScanCard scan={scan} onCancel={() => void stopScan()} />}
             {scan?.status === 'complete' && <ScanResults scan={scan} query={fileQuery} onQuery={setFileQuery} />}

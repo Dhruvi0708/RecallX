@@ -45,6 +45,34 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   return callLocalApi(`/api/search?${params.toString()}`)
 })
 
+ipcMain.handle('recallx:semantic-search', async (event, query, filters = {}) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  const params = new URLSearchParams({ q: query })
+  if (filters && typeof filters === 'object') {
+    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
+    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+    if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
+  }
+  return callLocalApi(`/api/semantic/search?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:semantic-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/semantic/status')
+})
+
+ipcMain.handle('recallx:start-semantic-index', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/semantic/index', { method: 'POST' })
+})
+
+ipcMain.handle('recallx:semantic-index-job', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid semantic indexing job.')
+  return callLocalApi(`/api/semantic/index/${jobId}`)
+})
+
 ipcMain.handle('recallx:file-preview', async (event, fileId) => {
   assertTrustedSender(event)
   if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid image preview request.')

@@ -41,6 +41,7 @@ interface RecallXSearchResult extends RecallXScanFile {
   folder_name: string
   snippet: string
   ocr_lines: Array<{ text: string; confidence: number; box: [number, number, number, number]; page_number?: number }>
+  score?: number
 }
 
 interface RecallXSearchFilters {
@@ -49,11 +50,29 @@ interface RecallXSearchFilters {
   sort?: 'relevance' | 'recent' | 'name'
 }
 
+interface RecallXSemanticStatus {
+  model_name: string
+  status: 'disabled' | 'indexing' | 'ready' | 'needs_refresh' | 'failed'
+  indexed_files: number
+  total_files: number
+  passage_count: number
+  error: string | null
+}
+
+interface RecallXSemanticIndexJob extends Omit<RecallXSemanticStatus, 'model_name' | 'status'> {
+  job_id: string
+  status: 'queued' | 'indexing' | 'complete' | 'failed'
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   listFolders: () => Promise<RecallXSavedFolder[]>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  semanticSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  getSemanticStatus: () => Promise<RecallXSemanticStatus>
+  startSemanticIndex: () => Promise<{ job_id: string }>
+  getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
   getFilePreview: (fileId: number) => Promise<string>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>

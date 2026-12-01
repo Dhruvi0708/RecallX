@@ -140,6 +140,25 @@ button:focus-visible, input:focus-visible { outline: 3px solid #a8c66b; outline-
 .library-search input { width:100%; min-width:0; height:44px; border:0; outline:0; background:transparent; color:var(--ink); font-size:14px }
 .library-search input::placeholder { color:var(--muted) }
 .library-search .primary-button { flex:none; margin:0; min-width:112px; justify-content:center }
+.search-mode-row { display:flex; align-items:center; gap:12px; margin:12px 2px }
+.mode-label { color:var(--muted); font-size:9px; font-weight:700; letter-spacing:.8px }
+.search-mode-switch { display:flex; gap:3px; padding:3px; border:1px solid var(--line); border-radius:8px; background:var(--surface) }
+.search-mode-switch button { display:flex; align-items:center; gap:6px; min-height:29px; padding:5px 10px; border:0; border-radius:6px; background:transparent; color:var(--body); font:inherit; font-size:11px; cursor:pointer }
+.search-mode-switch button.selected { background:var(--surface-soft); color:var(--leaf-ink); font-weight:650; box-shadow:0 1px 2px rgba(30,40,20,.08) }
+.search-mode-switch button:disabled { cursor:not-allowed; opacity:.45 }
+.mode-note { color:var(--muted); font-size:10px }
+.semantic-card { display:flex; align-items:center; gap:12px; margin:12px 0 14px; padding:13px 15px; border:1px solid var(--line); border-radius:11px; background:var(--surface); box-shadow:var(--shadow) }
+.semantic-icon { width:34px; height:34px; display:grid; flex:none; place-items:center; border-radius:9px; background:var(--surface-soft); color:var(--leaf-ink) }
+.semantic-copy { display:flex; flex:1; flex-direction:column; gap:4px; min-width:0 }
+.semantic-copy strong { color:var(--ink); font-size:12px; font-weight:650 }
+.semantic-copy p { margin:0; color:var(--muted); font-size:10px; line-height:1.5 }
+.semantic-action { display:flex; align-items:center; gap:7px; flex:none; padding:8px 10px; border:1px solid var(--line); border-radius:7px; background:var(--surface-raised); color:var(--leaf-ink); font:inherit; font-size:10px; font-weight:650; cursor:pointer }
+.semantic-action:hover:not(:disabled) { border-color:var(--leaf); background:var(--surface-soft) }
+.semantic-action:disabled { cursor:not-allowed; opacity:.48 }
+.semantic-progress { height:4px; margin-top:5px; overflow:hidden; border-radius:4px; background:var(--surface-raised) }
+.semantic-progress>span { display:block; height:100%; border-radius:inherit; background:var(--leaf); transition:width .25s ease }
+.semantic-progress>span.indeterminate { width:35%; animation:semantic-load 1.35s ease-in-out infinite }
+@keyframes semantic-load { from { transform:translateX(-110%) } to { transform:translateX(310%) } }
 .search-filter-panel { margin-top:12px; padding:14px 16px 15px; border:1px solid var(--line); border-radius:12px; background:var(--surface); box-shadow:var(--shadow) }
 .filter-panel-heading { display:flex; align-items:center; gap:10px; margin-bottom:13px }
 .filter-heading-icon { width:30px; height:30px; display:grid; place-items:center; border-radius:8px; background:var(--surface-soft); color:var(--leaf-ink) }
@@ -189,6 +208,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid #a8c66b; outline-
 @media(max-width:620px) {
   .library-search { flex-direction:column; align-items:stretch }
   .library-search .primary-button { width:100% }
+  .search-mode-row { align-items:flex-start; flex-wrap:wrap; gap:8px }
+  .semantic-card { align-items:flex-start; flex-wrap:wrap; padding:11px }
+  .semantic-action { margin-left:46px }
   .search-filter-controls { grid-template-columns:1fr }
   .search-result { gap:9px; padding:11px }
   .search-result>.file-date { display:none }

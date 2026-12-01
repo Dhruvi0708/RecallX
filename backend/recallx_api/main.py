@@ -14,7 +14,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
-from recallx_api.storage import begin_scan, end_scan, finish_scan, get_indexed_file_path, get_saved_scan, list_folders, search_files, stage_files
+from recallx_api.embeddings import MODEL_NAME, _engine, chunk_text, embed_passages, embed_query
+from recallx_api.storage import (
+    begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
+    get_semantic_status, list_folders, save_semantic_chunks, search_files, semantic_files_to_index,
+    semantic_search as query_semantic_index, set_semantic_state, stage_files,
+)
 
 app = FastAPI(title="RecallX Local API", version="0.3.0")
 app.add_middleware(
@@ -51,6 +56,8 @@ class ScanJob:
 _jobs: dict[str, ScanJob] = {}
 _jobs_lock = threading.Lock()
 _TERMINAL_STATES = {"complete", "cancelled", "error"}
+_semantic_jobs: dict[str, dict[str, object]] = {}
+_semantic_jobs_lock = threading.Lock()
 
 
 def _snapshot(job: ScanJob) -> dict[str, object]:
@@ -108,6 +115,45 @@ def _run_scan(scan_id: str) -> None:
             job.error = "The folder could not be indexed. Check file access and available disk space, then try again."
 
 
+def _run_semantic_index(job_id: str) -> None:
+    with _semantic_jobs_lock:
+        job = _semantic_jobs[job_id]
+        job["status"] = "indexing"
+    try:
+        total = begin_semantic_index(MODEL_NAME)
+        state = get_semantic_status()
+        indexed_files = int(state["indexed_files"])
+        passage_count = int(state["passage_count"])
+        _engine()  # Downloads the optional model once; all document processing stays local.
+        last_file_id = 0
+        while True:
+            batch = semantic_files_to_index(MODEL_NAME, last_file_id)
+            if not batch:
+                break
+            for item in batch:
+                file_id = int(item["file_id"])
+                passages = chunk_text(str(item["text_content"]))
+                vectors = embed_passages(passages)
+                passage_count += save_semantic_chunks(file_id, MODEL_NAME, passages, vectors)
+                indexed_files += 1
+                last_file_id = file_id
+                set_semantic_state(MODEL_NAME, "indexing", indexed_files, total, passage_count)
+                with _semantic_jobs_lock:
+                    job.update(indexed_files=indexed_files, passage_count=passage_count, total_files=total)
+        set_semantic_state(MODEL_NAME, "ready", indexed_files, total, passage_count)
+        with _semantic_jobs_lock:
+            job.update(status="complete", indexed_files=indexed_files, passage_count=passage_count, total_files=total)
+    except Exception:
+        status = get_semantic_status()
+        message = "Semantic indexing failed. For first use, connect to the internet so RecallX can download its local model, then retry."
+        set_semantic_state(
+            MODEL_NAME, "failed", int(status["indexed_files"]), int(status["total_files"]),
+            int(status["passage_count"]), message,
+        )
+        with _semantic_jobs_lock:
+            job.update(status="failed", error=message)
+
+
 @app.get("/api/health", tags=["system"])
 def health_check() -> dict[str, str]:
     """Report that the local API is accepting requests."""
@@ -117,6 +163,9 @@ def health_check() -> dict[str, str]:
 @app.post("/api/scans", status_code=202, tags=["scans"])
 def start_scan(request: StartScanRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
     """Start a local metadata and text scan for a user-selected folder."""
+    with _semantic_jobs_lock:
+        if any(job["status"] in {"queued", "indexing"} for job in _semantic_jobs.values()):
+            raise HTTPException(status_code=409, detail="Wait for meaning indexing to finish before scanning another folder.")
     try:
         folder = resolve_folder(request.folder_path)
     except ValueError as error:
@@ -173,6 +222,62 @@ def search_library(q: str, folder_id: str | None = None, category: str | None = 
         return search_files(q, folder_id, category=category, sort=sort)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
+
+
+@app.get("/api/semantic/status", tags=["semantic search"])
+def semantic_status() -> dict[str, object]:
+    return get_semantic_status()
+
+
+@app.post("/api/semantic/index", status_code=202, tags=["semantic search"])
+def start_semantic_index(background_tasks: BackgroundTasks) -> dict[str, str]:
+    with _jobs_lock:
+        if any(job.status in {"queued", "scanning", "cancelling"} for job in _jobs.values()):
+            raise HTTPException(status_code=409, detail="Wait for the active folder scan to finish before building meaning search.")
+    status = get_semantic_status()
+    if int(status["total_files"]) == 0:
+        raise HTTPException(status_code=422, detail="Add and scan a folder with searchable text before building semantic search.")
+    with _semantic_jobs_lock:
+        active = next((job for job in _semantic_jobs.values() if job["status"] in {"queued", "indexing"}), None)
+        if active:
+            return {"job_id": str(active["job_id"])}
+        job_id = uuid.uuid4().hex
+        _semantic_jobs[job_id] = {
+            "job_id": job_id, "status": "queued", "indexed_files": int(status["indexed_files"]),
+            "total_files": int(status["total_files"]), "passage_count": int(status["passage_count"]), "error": None,
+        }
+    background_tasks.add_task(_run_semantic_index, job_id)
+    return {"job_id": job_id}
+
+
+@app.get("/api/semantic/index/{job_id}", tags=["semantic search"])
+def get_semantic_index_job(job_id: str) -> dict[str, object]:
+    with _semantic_jobs_lock:
+        job = _semantic_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Semantic indexing job not found.")
+        return dict(job)
+
+
+@app.get("/api/semantic/search", tags=["semantic search"])
+def search_semantically(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+    if not q.strip() or len(q) > 300:
+        raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
+    status = get_semantic_status()
+    if status["status"] != "ready":
+        raise HTTPException(status_code=409, detail="Build or refresh your local meaning index before using semantic search.")
+    try:
+        vector = embed_query(q)
+        results = query_semantic_index(MODEL_NAME, vector, folder_id, category)
+        if sort == "recent":
+            results.sort(key=lambda item: str(item["modified_at"]), reverse=True)
+        elif sort == "name":
+            results.sort(key=lambda item: str(item["name"]).casefold())
+        elif sort != "relevance":
+            raise ValueError("Unsupported sort order")
+        return results
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="The semantic search request could not be processed.") from error
 
 
 @app.get("/api/files/{file_id}/preview", tags=["library"])

@@ -116,11 +116,40 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ALTER TABLE scan_staging ADD COLUMN ocr_lines_json TEXT NOT NULL DEFAULT '[]';
                 INSERT INTO schema_migrations(version, applied_at) VALUES (2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 3:
+            connection.executescript("""
+                CREATE TABLE semantic_chunks (
+                    id INTEGER PRIMARY KEY,
+                    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    model_name TEXT NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    passage TEXT NOT NULL,
+                    dimensions INTEGER NOT NULL,
+                    embedding BLOB NOT NULL,
+                    UNIQUE(file_id, model_name, chunk_index)
+                );
+                CREATE INDEX semantic_chunks_model_file ON semantic_chunks(model_name, file_id);
+                CREATE TABLE semantic_state (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    model_name TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    indexed_files INTEGER NOT NULL DEFAULT 0,
+                    total_files INTEGER NOT NULL DEFAULT 0,
+                    passage_count INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO semantic_state(id, model_name, status, updated_at)
+                VALUES (1, 'BAAI/bge-small-en-v1.5', 'disabled', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+                INSERT INTO schema_migrations(version, applied_at) VALUES (3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
         )
         connection.execute("DELETE FROM scan_staging WHERE scan_id IN (SELECT scan_id FROM scan_runs WHERE status='interrupted')")
+        if current >= 2:
+            connection.execute("UPDATE semantic_state SET status='needs_refresh' WHERE status='indexing'")
         connection.commit()
         _READY_PATHS.add(path_key)
 
@@ -211,6 +240,11 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
             ),
         )
         connection.execute("DELETE FROM scan_staging WHERE scan_id=?", (scan_id,))
+        connection.execute(
+            "UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, "
+            "updated_at=? WHERE id=1",
+            (now,),
+        )
 
 
 def end_scan(scan_id: str, status: str, result: dict[str, object] | None = None, error: str | None = None) -> None:
@@ -332,6 +366,128 @@ def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     target = (root / row["relative_path"]).resolve(strict=True)
     target.relative_to(root)
     return target, str(row["extension"]).casefold()
+
+
+def set_semantic_state(
+    model_name: str,
+    status: str,
+    indexed_files: int = 0,
+    total_files: int = 0,
+    passage_count: int = 0,
+    error: str | None = None,
+) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO semantic_state(id, model_name, status, indexed_files, total_files, passage_count, error, updated_at) "
+            "VALUES (1, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET "
+            "model_name=excluded.model_name, status=excluded.status, indexed_files=excluded.indexed_files, "
+            "total_files=excluded.total_files, passage_count=excluded.passage_count, error=excluded.error, updated_at=excluded.updated_at",
+            (model_name, status, indexed_files, total_files, passage_count, error, _utc_now()),
+        )
+
+
+def get_semantic_status() -> dict[str, object]:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM semantic_state WHERE id=1").fetchone()
+        totals = connection.execute("SELECT COUNT(*) FROM files WHERE length(trim(text_content)) > 0").fetchone()[0]
+        counts = connection.execute(
+            "SELECT COUNT(DISTINCT file_id), COUNT(*) FROM semantic_chunks WHERE model_name=?",
+            (row["model_name"],),
+        ).fetchone()
+    status = row["status"]
+    indexed = int(counts[0])
+    if status == "ready" and indexed < totals:
+        status = "needs_refresh"
+    return {
+        "model_name": row["model_name"], "status": status, "indexed_files": indexed,
+        "total_files": int(totals), "passage_count": int(counts[1]), "error": row["error"],
+    }
+
+
+def begin_semantic_index(model_name: str) -> int:
+    with _connect() as connection:
+        state = connection.execute("SELECT model_name FROM semantic_state WHERE id=1").fetchone()
+        if state and state["model_name"] != model_name:
+            connection.execute("DELETE FROM semantic_chunks")
+        total = int(connection.execute("SELECT COUNT(*) FROM files WHERE length(trim(text_content)) > 0").fetchone()[0])
+        connection.execute(
+            "UPDATE semantic_state SET model_name=?, status='indexing', indexed_files=0, total_files=?, error=NULL, updated_at=? WHERE id=1",
+            (model_name, total, _utc_now()),
+        )
+    return total
+
+
+def semantic_files_to_index(model_name: str, after_file_id: int = 0, limit: int = 16) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, f.text_content FROM files f WHERE length(trim(f.text_content)) > 0 "
+            "AND NOT EXISTS (SELECT 1 FROM semantic_chunks c WHERE c.file_id=f.id AND c.model_name=?) "
+            "AND f.id>? ORDER BY f.id LIMIT ?",
+            (model_name, after_file_id, max(1, min(limit, 64))),
+        ).fetchall()
+    return [{"file_id": int(row["id"]), "text_content": row["text_content"]} for row in rows]
+
+
+def save_semantic_chunks(file_id: int, model_name: str, passages: list[str], vectors: list[object]) -> int:
+    rows = []
+    for index, (passage, vector) in enumerate(zip(passages, vectors)):
+        payload = vector.astype("<f4", copy=False).tobytes()
+        dimensions = len(vector)
+        rows.append((file_id, model_name, index, passage, dimensions, payload))
+    with _connect() as connection:
+        connection.execute("DELETE FROM semantic_chunks WHERE file_id=? AND model_name=?", (file_id, model_name))
+        connection.executemany(
+            "INSERT INTO semantic_chunks(file_id, model_name, chunk_index, passage, dimensions, embedding) VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    return len(rows)
+
+
+def semantic_search(
+    model_name: str,
+    query_vector: object,
+    folder_id: str | None = None,
+    category: str | None = None,
+    limit: int = 50,
+) -> list[dict[str, object]]:
+    import numpy as np
+
+    conditions = ["c.model_name=?"]
+    params: list[object] = [model_name]
+    if folder_id:
+        conditions.append("f.folder_id=?")
+        params.append(folder_id)
+    if category:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+            raise ValueError("Unsupported file category")
+        conditions.append("f.category=?")
+        params.append(category)
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, c.passage, c.dimensions, c.embedding "
+            "FROM semantic_chunks c JOIN files f ON f.id=c.file_id JOIN folders ON folders.id=f.folder_id WHERE "
+            + " AND ".join(conditions),
+            params,
+        ).fetchall()
+    query = np.asarray(query_vector, dtype=np.float32)
+    query_norm = float(np.linalg.norm(query)) or 1.0
+    best: dict[int, dict[str, object]] = {}
+    for row in rows:
+        vector = np.frombuffer(row["embedding"], dtype="<f4")
+        if len(vector) != int(row["dimensions"]) or len(vector) != len(query):
+            continue
+        denominator = (float(np.linalg.norm(vector)) or 1.0) * query_norm
+        score = float(np.dot(query, vector) / denominator)
+        file_id = int(row["id"])
+        if file_id not in best or score > float(best[file_id]["score"]):
+            best[file_id] = {
+                "file_id": file_id, "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+                "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+                "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+                "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
+            }
+    return sorted(best.values(), key=lambda item: float(item["score"]), reverse=True)[: max(1, min(limit, 100))]
 
 
 def get_saved_scan(scan_id: str) -> dict[str, object] | None:
