@@ -164,11 +164,11 @@ def get_folders() -> list[dict[str, object]]:
 
 
 @app.get("/api/search", tags=["search"])
-def search_library(q: str, folder_id: str | None = None) -> list[dict[str, object]]:
+def search_library(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
     """Search indexed names, paths, and extracted text using SQLite FTS5."""
     if not q.strip() or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
     try:
-        return search_files(q, folder_id)
+        return search_files(q, folder_id, category=category, sort=sort)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error

@@ -96,9 +96,9 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
 function SearchResults({ results, loading, query }: { results: RecallXSearchResult[]; loading: boolean; query: string }) {
   if (!query.trim()) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
-  if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No matches yet</strong><span>Try a different phrase, or add a folder to your library first.</span></div>
+  if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No files match these filters</strong><span>Try another phrase or broaden your folder and file type filters.</span></div>
   return <section className="files-section search-results-section">
-    <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results.length} matching {results.length === 1 ? 'file' : 'files'} from your indexed folders.</p></div><span className="file-count-pill">On this device</span></div>
+    <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</p></div><span className="file-count-pill">On this device</span></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <FileTypeIcon category={result.category} />
       <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span></div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
@@ -125,6 +125,7 @@ function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
+  const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
   const [searchLoading, setSearchLoading] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -228,8 +229,18 @@ function App() {
       return
     }
     setSearchLoading(true)
-    try { setSearchResults(await window.recallx.searchFiles(query)) }
+    try { setSearchResults(await window.recallx.searchFiles(query, searchFilters)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
+    finally { setSearchLoading(false) }
+  }
+
+  async function updateSearchFilters(next: RecallXSearchFilters) {
+    setSearchFilters(next)
+    if (!searchSubmittedQuery || !window.recallx) return
+    setSearchLoading(true)
+    setError('')
+    try { setSearchResults(await window.recallx.searchFiles(searchSubmittedQuery, next)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The filters could not be applied.') }
     finally { setSearchLoading(false) }
   }
 
@@ -265,7 +276,7 @@ function App() {
       <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : page === 'folders' ? 'My folders' : 'Search'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 3 · PRIVATE SEARCH INDEX</span></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 4 · SMARTER SEARCH</span></section>
           <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
@@ -278,6 +289,14 @@ function App() {
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, and the words inside locally indexed documents.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
+          {searchSubmittedQuery && <section className="search-filter-panel" aria-label="Search filters">
+            <div className="filter-panel-heading"><span className="filter-heading-icon"><Search size={15} /></span><div><strong>Refine your results</strong><small>Choose where to look and how to sort matches.</small></div><button type="button" className="clear-filters" onClick={() => void updateSearchFilters({ sort: 'relevance' })}>Clear filters</button></div>
+            <div className="search-filter-controls">
+              <label><span>Folder</span><select value={searchFilters.folderId || ''} onChange={event => void updateSearchFilters({ ...searchFilters, folderId: event.target.value || undefined })}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label>
+              <label><span>File type</span><select value={searchFilters.category || ''} onChange={event => void updateSearchFilters({ ...searchFilters, category: event.target.value || undefined })}><option value="">All file types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label>
+              <label><span>Sort by</span><select value={searchFilters.sort || 'relevance'} onChange={event => void updateSearchFilters({ ...searchFilters, sort: event.target.value as RecallXSearchFilters['sort'] })}><option value="relevance">Best match</option><option value="recent">Recently modified</option><option value="name">Name, A to Z</option></select></label>
+            </div>
+          </section>}
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} />
         </> : <>

@@ -1,6 +1,6 @@
 # RecallX
 
-RecallX is a local-first desktop app that helps people find information across their files. Phase 3 adds a versioned SQLite library, FTS5 keyword search, and local text extraction for supported documents.
+RecallX is a local-first desktop app that helps people find information across their files. It combines a versioned SQLite library, FTS5 keyword search, local text extraction, and simple filters for narrowing results.
 
 ## What works now
 
@@ -8,6 +8,7 @@ RecallX is a local-first desktop app that helps people find information across t
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.
 - Search indexed file names, folder paths, and extracted document text from the Search page.
+- Refine search results by folder and file category, then sort by best match, most recently modified, or name.
 - Review file names, types, sizes, modified dates, and matching text snippets.
 - See scan progress, stop an active scan, and review file counts by type.
 - Switch between light and dark appearance. The choice is remembered on this device.
@@ -59,7 +60,7 @@ The index contains extracted document text and is not separately encrypted yet; 
 - `GET /api/scans/{scan_id}` returns scan progress and the first 100 file details.
 - `DELETE /api/scans/{scan_id}` requests cancellation.
 - `GET /api/folders` returns saved folders and the latest completed scan summaries.
-- `GET /api/search?q=...` searches file names, folder paths, and extracted text using FTS5.
+- `GET /api/search?q=...` searches file names, folder paths, and extracted text using FTS5. Optional `folder_id`, `category`, and `sort` parameters narrow or reorder results.
 
 Run the API on loopback only. The desktop main process keeps the selected absolute folder path and passes it to the local service; the renderer receives only a temporary folder ID. Do not expose this API to other devices.
 

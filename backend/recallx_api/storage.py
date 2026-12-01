@@ -268,7 +268,7 @@ def _fts_expression(query: str) -> str:
     return " AND ".join(f'"{term}"*' for term in escaped_terms)
 
 
-def search_files(query: str, folder_id: str | None = None, limit: int = 50) -> list[dict[str, object]]:
+def search_files(query: str, folder_id: str | None = None, limit: int = 100, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
     expression = _fts_expression(query)
     if not expression:
         return []
@@ -277,6 +277,18 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 50) -> l
     if folder_id:
         folder_clause = "AND f.folder_id=?"
         params.append(folder_id)
+    if category:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+            raise ValueError("Unsupported file category")
+        folder_clause += " AND f.category=?"
+        params.append(category)
+    order_clause = {
+        "relevance": "rank, f.modified_at DESC",
+        "recent": "f.modified_at DESC, rank",
+        "name": "f.name COLLATE NOCASE ASC, rank",
+    }.get(sort)
+    if order_clause is None:
+        raise ValueError("Unsupported sort order")
     params.append(max(1, min(limit, 100)))
     with _connect() as connection:
         rows = connection.execute(
@@ -284,7 +296,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 50) -> l
             "f.category, f.size_bytes, f.modified_at, "
             "snippet(files_fts, 2, '', '', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
             "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
-            f"WHERE files_fts MATCH ? {folder_clause} ORDER BY rank, f.modified_at DESC LIMIT ?",
+            f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?",
             params,
         ).fetchall()
     return [

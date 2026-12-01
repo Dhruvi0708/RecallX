@@ -42,11 +42,17 @@ interface RecallXSearchResult extends RecallXScanFile {
   snippet: string
 }
 
+interface RecallXSearchFilters {
+  folderId?: string
+  category?: string
+  sort?: 'relevance' | 'recent' | 'name'
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   listFolders: () => Promise<RecallXSavedFolder[]>
-  searchFiles: (query: string, folderId?: string) => Promise<RecallXSearchResult[]>
+  searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>
   cancelScan: (scanId: string) => Promise<RecallXScan>
