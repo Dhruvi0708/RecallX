@@ -1,0 +1,102 @@
+const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+
+const apiUrl = 'http://127.0.0.1:8765'
+const selectedFolders = new Map()
+
+function assertTrustedSender(event) {
+  const senderUrl = event.senderFrame?.url || ''
+  const trusted = senderUrl.startsWith('file://') || senderUrl.startsWith('http://127.0.0.1:5173/') || senderUrl === 'http://127.0.0.1:5173'
+  if (!trusted) throw new Error('RecallX refused a request from an untrusted page.')
+}
+
+async function callLocalApi(route, init) {
+  let response
+  try {
+    response = await fetch(`${apiUrl}${route}`, init)
+  } catch {
+    throw new Error('RecallX’s local service is unavailable. Start the API and try again.')
+  }
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.detail || 'The local service could not complete that request.')
+  return data
+}
+
+ipcMain.handle('recallx:check-api', async event => {
+  assertTrustedSender(event)
+  try { await callLocalApi('/api/health'); return true } catch { return false }
+})
+
+ipcMain.handle('recallx:select-folder', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+  if (result.canceled || !result.filePaths[0]) return null
+  const folderPath = result.filePaths[0]
+  const folderId = randomUUID()
+  selectedFolders.set(folderId, folderPath)
+  return { folderId, name: path.basename(folderPath) || path.parse(folderPath).root.replace(/[\\/]+$/, '') || 'Drive' }
+})
+
+ipcMain.handle('recallx:start-scan', async (event, folderId) => {
+  assertTrustedSender(event)
+  const folderPath = selectedFolders.get(folderId)
+  if (!folderPath) throw new Error('Choose the folder again to start a new scan.')
+  return callLocalApi('/api/scans', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_path: folderPath }),
+  })
+})
+
+ipcMain.handle('recallx:get-scan', async (event, scanId) => {
+  assertTrustedSender(event)
+  if (typeof scanId !== 'string' || !/^[\da-f]{32}$/i.test(scanId)) throw new Error('Invalid scan request.')
+  return callLocalApi(`/api/scans/${scanId}`)
+})
+
+ipcMain.handle('recallx:cancel-scan', async (event, scanId) => {
+  assertTrustedSender(event)
+  if (typeof scanId !== 'string' || !/^[\da-f]{32}$/i.test(scanId)) throw new Error('Invalid scan request.')
+  return callLocalApi(`/api/scans/${scanId}`, { method: 'DELETE' })
+})
+
+function createWindow() {
+  const window = new BrowserWindow({
+    width: 1440,
+    height: 960,
+    minWidth: 800,
+    minHeight: 650,
+    backgroundColor: '#f4f3ef',
+    title: 'RecallX',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.on('will-navigate', (event, destination) => {
+    if (destination.startsWith('file://') || destination.startsWith('http://127.0.0.1:5173')) return
+    event.preventDefault()
+  })
+
+  if (process.argv.includes('--dev-server')) {
+    window.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173')
+  } else {
+    window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  }
+}
+
+app.whenReady().then(() => {
+  createWindow()
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})

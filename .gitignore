@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+*.sqlite*
+*.db

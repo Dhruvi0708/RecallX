@@ -1,0 +1,241 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  AlertCircle, ArrowRight, Check, ChevronRight, Clock3, FileArchive, FileCode2, FileImage,
+  FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
+  ShieldCheck, Sun, X,
+} from 'lucide-react'
+
+type Page = 'home' | 'folders'
+type FolderItem = RecallXFolder & { scan?: RecallXScan }
+
+const fileGroups = [
+  { title: 'Documents', formats: 'PDF, DOC/DOCX, TXT, RTF', icon: FileText, tint: 'sand' },
+  { title: 'Images', formats: 'PNG, JPG/JPEG, WEBP', icon: FileImage, tint: 'rose' },
+  { title: 'Spreadsheets', formats: 'XLS/XLSX, CSV', icon: FileSpreadsheet, tint: 'sage' },
+  { title: 'Presentations & code', formats: 'PPT/PPTX, JS, TS, PY, MD', icon: FileCode2, tint: 'lilac' },
+  { title: 'Archives', formats: 'ZIP file details only', icon: FileArchive, tint: 'sand' },
+]
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+}
+
+function formatDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value))
+}
+
+function Brand() {
+  return <div className="brand-lockup"><span className="brand-glyph"><i /><i /><i /><i /></span><span>Recall<span className="brand-x">X</span></span></div>
+}
+
+function MemoryIllustration() {
+  return <div className="memory-illustration" aria-hidden="true">
+    <div className="illustration-glow" />
+    <div className="memory-ring ring-back" /><div className="memory-ring ring-front" />
+    <div className="memory-stone"><div className="stone-core"><BrandMark /></div><span className="stone-light" /></div>
+    <div className="floating-folder folder-back"><Folder size={20} /><span>Notes</span></div>
+    <div className="floating-folder folder-front"><FileImage size={19} /><span>Memories</span></div>
+    <div className="floating-folder folder-low"><FileCode2 size={18} /><span>Projects</span></div>
+    <span className="sparkle sparkle-a">✦</span><span className="sparkle sparkle-b">✳</span>
+  </div>
+}
+
+function BrandMark() {
+  return <span className="brand-mark"><i /><i /><i /><i /></span>
+}
+
+function ThemeButton({ dark, onToggle }: { dark: boolean; onToggle: () => void }) {
+  return <button className="theme-button" onClick={onToggle} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'} title={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
+    {dark ? <Sun size={17} /> : <Moon size={17} />}<span>{dark ? 'Light mode' : 'Dark mode'}</span>
+  </button>
+}
+
+function StatusPill({ online }: { online: boolean }) {
+  return <div className={`service-status ${online ? 'online' : 'offline'}`}><span className="status-dot" />{online ? 'Local scanner ready' : 'Scanner not connected'}</div>
+}
+
+function ScanCard({ scan, onCancel }: { scan: RecallXScan; onCancel: () => void }) {
+  const running = ['queued', 'scanning', 'cancelling'].includes(scan.status)
+  const finished = scan.status === 'complete'
+  const statusLabel = scan.status === 'scanning' ? 'In progress' : scan.status === 'queued' ? 'Starting' : scan.status === 'cancelling' ? 'Stopping' : scan.status === 'complete' ? 'Complete' : scan.status === 'cancelled' ? 'Stopped' : 'Needs attention'
+  return <section className={`scan-card ${finished ? 'scan-done' : ''}`} aria-live="polite">
+    <div className="scan-icon">{finished ? <Check size={19} /> : scan.status === 'error' ? <AlertCircle size={19} /> : <FolderCheck size={19} />}</div>
+    <div className="scan-copy"><div className="scan-title-row"><h3>{finished ? 'Folder scan complete' : scan.status === 'error' ? 'Scan needs attention' : 'Scanning your folder'}</h3><span className={`scan-status-text ${scan.status}`}>{statusLabel}</span></div>
+      <p>{scan.error || (finished ? `${scan.supported_count.toLocaleString()} supported files are ready to explore.` : `Looking through ${scan.folder_name} and its subfolders. Your files stay where they are.`)}</p>
+      {running && <div className="progress-track"><span className="progress-fill" /></div>}
+      {running && <span className="scan-count">{scan.files_seen.toLocaleString()} files checked so far</span>}
+      {scan.status === 'cancelled' && <span className="scan-count">Scan stopped. You can start it again any time.</span>}
+    </div>
+    {running && <button className="quiet-button" onClick={onCancel}>Stop scan</button>}
+  </section>
+}
+
+function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: string; onQuery: (value: string) => void }) {
+  const visibleFiles = useMemo(() => scan.files.filter(file => `${file.name} ${file.relative_path}`.toLowerCase().includes(query.toLowerCase())), [scan.files, query])
+  return <section className="files-section">
+    <div className="section-title-row"><div><p className="section-kicker">YOUR FOLDER</p><h2>Files found</h2><p className="section-description">A quick overview of names, formats, sizes, and modified dates.</p></div><span className="file-count-pill">{scan.supported_count.toLocaleString()} supported</span></div>
+    <div className="summary-grid">
+      <div className="summary-card"><span>Supported files</span><strong>{scan.supported_count.toLocaleString()}</strong></div>
+      <div className="summary-card"><span>Space used</span><strong>{formatBytes(scan.total_bytes)}</strong></div>
+      <div className="summary-card"><span>Other formats</span><strong>{scan.unsupported_count.toLocaleString()}</strong></div>
+    </div>
+    {Object.keys(scan.file_types).length > 0 && <div className="type-chips">{Object.entries(scan.file_types).map(([type, count]) => <span key={type}>{type}<b>{count}</b></span>)}</div>}
+    <label className="file-filter"><Search size={16} /><input value={query} onChange={event => onQuery(event.target.value)} aria-label="Filter scanned file names" placeholder="Filter by file name or folder" /></label>
+    <div className="file-list">{visibleFiles.slice(0, 30).map(file => <article className="file-row" key={file.relative_path}><FileTypeIcon category={file.category} /><span className="file-name"><strong>{file.name}</strong><small>{file.relative_path}</small></span><span className="file-extension">{file.extension}</span><span className="file-size">{formatBytes(file.size_bytes)}</span><span className="file-date">{formatDate(file.modified_at)}</span></article>)}
+      {visibleFiles.length === 0 && <div className="empty-files">No file names match “{query}”.</div>}
+      {visibleFiles.length > 30 && <p className="list-note">Showing 30 of {visibleFiles.length.toLocaleString()} file previews.</p>}
+    </div>
+    {(scan.errors_count > 0 || scan.unsupported_count > 0) && <p className="scan-footnote">{scan.unsupported_count > 0 ? `${scan.unsupported_count.toLocaleString()} other file types were skipped.` : ''} {scan.errors_count > 0 ? `${scan.errors_count} items could not be read.` : ''}</p>}
+  </section>
+}
+
+function FileTypeIcon({ category }: { category: string }) {
+  const Icon = category === 'Image' ? FileImage : category === 'Spreadsheet' ? FileSpreadsheet : category === 'Code' ? FileCode2 : category === 'Archive' ? FileArchive : FileText
+  return <span className={`file-type-icon type-${category.toLowerCase()}`}><Icon size={17} /></span>
+}
+
+function App() {
+  const [page, setPage] = useState<Page>('home')
+  const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') === 'dark')
+  const [serviceOnline, setServiceOnline] = useState(false)
+  const [folders, setFolders] = useState<FolderItem[]>([])
+  const [activeFolderId, setActiveFolderId] = useState('')
+  const [scanId, setScanId] = useState('')
+  const [scan, setScan] = useState<RecallXScan | null>(null)
+  const [error, setError] = useState('')
+  const [fileQuery, setFileQuery] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light'
+    localStorage.setItem('recallx-theme', dark ? 'dark' : 'light')
+  }, [dark])
+
+  useEffect(() => {
+    let alive = true
+    if (window.recallx) window.recallx.checkApi().then(value => { if (alive) setServiceOnline(value) })
+    return () => { alive = false }
+  }, [])
+
+  useEffect(() => {
+    if (!scanId || !window.recallx) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const next = await window.recallx!.getScan(scanId)
+        if (!active) return
+        setScan(next)
+        setFolders(current => current.map(folder => folder.folderId === activeFolderId ? { ...folder, scan: next } : folder))
+        if (['complete', 'cancelled', 'error'].includes(next.status)) {
+          setScanId('')
+        } else {
+          timer = window.setTimeout(poll, 600)
+        }
+      } catch (reason) {
+        if (active) {
+          setError(reason instanceof Error ? reason.message : 'Could not read the scan status.')
+          setScanId('')
+        }
+      }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [scanId, activeFolderId])
+
+  const selectedFolder = folders.find(folder => folder.folderId === activeFolderId)
+  const scanRunning = Boolean(scan && ['queued', 'scanning', 'cancelling'].includes(scan.status))
+
+  async function chooseFolder() {
+    setError('')
+    if (!window.recallx) {
+      setError('Folder selection is available in the RecallX desktop app. Open the app and try again.')
+      return
+    }
+    setBusy(true)
+    try {
+      const selected = await window.recallx.selectFolder()
+      if (!selected) return
+      setFolders(current => current.some(folder => folder.folderId === selected.folderId) ? current : [...current, selected])
+      setActiveFolderId(selected.folderId)
+      setPage('folders')
+      setScanId('')
+      setScan(null)
+      setFileQuery('')
+      if (!await window.recallx.checkApi()) {
+        setServiceOnline(false)
+        setError('The local scanner is offline. Start it using the API instructions below, then choose the folder again.')
+        return
+      }
+      setServiceOnline(true)
+      const started = await window.recallx.startScan(selected.folderId)
+      setScan({ scan_id: started.scan_id, folder_name: started.folder_name, status: 'scanning', files_seen: 0, supported_count: 0, unsupported_count: 0, total_bytes: 0, errors_count: 0, file_types: {}, files: [], error: null })
+      setScanId(started.scan_id)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'RecallX could not start the scan.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function stopScan() {
+    if (!scan || !window.recallx) return
+    try { setScan(await window.recallx.cancelScan(scan.scan_id)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The scan could not be stopped.') }
+  }
+
+  async function openFolder(folder: FolderItem) {
+    setActiveFolderId(folder.folderId)
+    setPage('folders')
+    setScan(folder.scan || null)
+    setFileQuery('')
+    setScanId(folder.scan && ['queued', 'scanning', 'cancelling'].includes(folder.scan.status) ? folder.scan.scan_id : '')
+  }
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="sidebar-brand"><Brand /><span className="brand-caption">PRIVATE FILE SEARCH</span></div>
+      <div className="workspace-card"><span className="workspace-avatar">V</span><span className="workspace-text"><strong>My workspace</strong><small>Your personal library</small></span><span className="workspace-chevron"><ChevronRight size={15} /></span></div>
+      <p className="sidebar-label">MENU</p>
+      <nav className="side-nav" aria-label="Main navigation">
+        <button className={page === 'home' ? 'nav-link active' : 'nav-link'} title="Getting started" aria-label="Getting started" onClick={() => setPage('home')}><span className="nav-symbol"><Folder size={17} /></span>Getting started</button>
+        <button className={page === 'folders' ? 'nav-link active' : 'nav-link'} title="My folders" aria-label="My folders" onClick={() => setPage('folders')}><span className="nav-symbol"><HardDrive size={17} /></span>My folders<span className="nav-badge">{folders.length}</span></button>
+      </nav>
+      <div className="sidebar-tip"><span className="tip-icon"><LockKeyhole size={16} /></span><strong>Your files stay yours</strong><p>RecallX checks file details on this computer. It never uploads them.</p></div>
+      <div className="sidebar-footer"><span className="profile-avatar">V</span><span className="profile-copy"><strong>Personal workspace</strong><small>Local library</small></span><span className="local-indicator" title="Stored on this device" /></div>
+    </aside>
+
+    <main className="main-area">
+      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : 'My folders'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
+      <div className="page-content">
+        {page === 'home' ? <>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Start with a folder. RecallX builds a private, searchable map of what’s inside.</p></div><span className="phase-chip"><span /> PHASE 2 · FOLDER SCANNING</span></section>
+          <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Only names, file types, sizes, and dates are read in this step.</span></div></section>
+          {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
+          <section className="steps-section"><div className="section-heading"><div><p className="section-kicker">SIMPLE BY DESIGN</p><h2>Here’s how RecallX works</h2><p className="section-description">No setup wizard, no cloud account. Just three small steps.</p></div></div><div className="steps-grid">
+            <article className="step-card current"><span className="step-number">01</span><div className="step-card-icon icon-folder"><Folder size={20} /></div><h3>Add a folder</h3><p>You choose exactly which folder RecallX can look at.</p><span className="step-state">START HERE</span></article>
+            <article className="step-card"><span className="step-number">02</span><div className="step-card-icon icon-scan"><Search size={20} /></div><h3>See what’s inside</h3><p>Review file names, types, sizes, and last changed dates.</p><span className="step-state upcoming">NO CONTENT READ</span></article>
+            <article className="step-card"><span className="step-number">03</span><div className="step-card-icon icon-find"><Clock3 size={20} /></div><h3>Build your library</h3><p>Your folders become a helpful map for future search.</p><span className="step-state upcoming">YOUR LIBRARY</span></article>
+          </div></section>
+          <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
+        </> : <>
+          <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={17} /> Add a folder</button></section>
+          {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          {!folders.length ? <section className="empty-library"><div className="empty-library-icon"><Folder size={28} /></div><h2>Your library is ready when you are</h2><p>Choose a folder to see its file names, types, sizes, and dates here.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} /> Choose your first folder<ArrowRight size={16} /></button></section> : <>
+            <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className="folder-row-status">{folder.scan?.status === 'complete' ? <><Check size={15} /> Scanned</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
+            {scan && <ScanCard scan={scan} onCancel={() => void stopScan()} />}
+            {scan?.status === 'complete' && <ScanResults scan={scan} query={fileQuery} onQuery={setFileQuery} />}
+            {scan && ['queued', 'scanning', 'cancelling'].includes(scan.status) && <section className="scan-explainer"><LockKeyhole size={16} /><span>RecallX is only reading file details. It does not open or upload your documents.</span></section>}
+          </>}
+        </>}
+        <footer className="page-footer"><span>RecallX keeps your digital memory close and private.</span><span>Local-first · Open source</span></footer>
+      </div>
+    </main>
+  </div>
+}
+
+export default App
