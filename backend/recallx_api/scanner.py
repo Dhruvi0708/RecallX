@@ -1,4 +1,4 @@
-"""Local folder discovery and file metadata collection for Phase 2."""
+"""Local folder discovery, metadata collection, and private text indexing."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
+
+from recallx_api.text_extraction import extract_text_with_errors
 
 SUPPORTED_TYPES = {
     ".pdf": "Document", ".doc": "Document", ".docx": "Document", ".txt": "Document",
@@ -38,13 +40,15 @@ def scan_folder(
     folder_path: str,
     progress: Callable[[int], None],
     cancelled: threading.Event,
+    on_file_batch: Callable[[list[dict[str, object]]], None] | None = None,
 ) -> dict[str, object]:
-    """Walk a selected folder without opening file contents or following links."""
+    """Walk a selected folder, extracting supported text without following links."""
     root = resolve_folder(folder_path)
     folders = [root]
     files_seen = supported_count = unsupported_count = total_bytes = errors_count = 0
     file_types: dict[str, int] = {}
     previews: list[dict[str, object]] = []
+    batch: list[dict[str, object]] = []
     last_progress = 0
 
     while folders and not cancelled.is_set():
@@ -75,16 +79,26 @@ def scan_folder(
                     supported_count += 1
                     total_bytes += details.st_size
                     file_types[category] = file_types.get(category, 0) + 1
-                    previews.append({
+                    metadata: dict[str, object] = {
                         "name": entry.name,
                         "relative_path": str(Path(entry.path).relative_to(root)),
                         "extension": extension.lstrip(".").upper(),
                         "category": category,
                         "size_bytes": details.st_size,
                         "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
-                    })
+                    }
+                    text_content, extraction_error = extract_text_with_errors(Path(entry.path))
+                    metadata["text_content"] = text_content
+                    if extraction_error:
+                        errors_count += 1
+                    batch.append(metadata)
+                    previews.append({key: value for key, value in metadata.items() if key != "text_content"})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
+                    if len(batch) >= 100:
+                        if on_file_batch:
+                            on_file_batch(batch)
+                        batch = []
             except (OSError, ValueError):
                 errors_count += 1
 
@@ -92,6 +106,8 @@ def scan_folder(
                 progress(files_seen)
                 last_progress = files_seen
 
+    if on_file_batch and batch:
+        on_file_batch(batch)
     progress(files_seen)
     return {
         "status": "cancelled" if cancelled.is_set() else "complete",

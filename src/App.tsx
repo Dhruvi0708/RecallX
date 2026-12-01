@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
+import type { FormEvent } from 'react'
 import {
   AlertCircle, ArrowRight, Check, ChevronRight, Clock3, FileArchive, FileCode2, FileImage,
   FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
   ShieldCheck, Sun, X,
 } from 'lucide-react'
 
-type Page = 'home' | 'folders'
+type Page = 'home' | 'folders' | 'search'
 type FolderItem = RecallXFolder & { scan?: RecallXScan }
 
 const fileGroups = [
@@ -92,6 +93,20 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
   </section>
 }
 
+function SearchResults({ results, loading, query }: { results: RecallXSearchResult[]; loading: boolean; query: string }) {
+  if (!query.trim()) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
+  if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
+  if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No matches yet</strong><span>Try a different phrase, or add a folder to your library first.</span></div>
+  return <section className="files-section search-results-section">
+    <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results.length} matching {results.length === 1 ? 'file' : 'files'} from your indexed folders.</p></div><span className="file-count-pill">On this device</span></div>
+    <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
+      <FileTypeIcon category={result.category} />
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span></div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
+      <span className="file-date">{formatDate(result.modified_at)}</span>
+    </article>)}</div>
+  </section>
+}
+
 function FileTypeIcon({ category }: { category: string }) {
   const Icon = category === 'Image' ? FileImage : category === 'Spreadsheet' ? FileSpreadsheet : category === 'Code' ? FileCode2 : category === 'Archive' ? FileArchive : FileText
   return <span className={`file-type-icon type-${category.toLowerCase()}`}><Icon size={17} /></span>
@@ -107,6 +122,10 @@ function App() {
   const [scan, setScan] = useState<RecallXScan | null>(null)
   const [error, setError] = useState('')
   const [fileQuery, setFileQuery] = useState('')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
+  const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
+  const [searchLoading, setSearchLoading] = useState(false)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -116,7 +135,19 @@ function App() {
 
   useEffect(() => {
     let alive = true
-    if (window.recallx) window.recallx.checkApi().then(value => { if (alive) setServiceOnline(value) })
+    if (window.recallx) {
+      void window.recallx.checkApi().then(async value => {
+        if (!alive) return
+        setServiceOnline(value)
+        if (!value) return
+        try {
+          const saved = await window.recallx!.listFolders()
+          if (alive) setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
+        } catch {
+          if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
+        }
+      })
+    }
     return () => { alive = false }
   }, [])
 
@@ -159,8 +190,6 @@ function App() {
     try {
       const selected = await window.recallx.selectFolder()
       if (!selected) return
-      setFolders(current => current.some(folder => folder.folderId === selected.folderId) ? current : [...current, selected])
-      setActiveFolderId(selected.folderId)
       setPage('folders')
       setScanId('')
       setScan(null)
@@ -172,6 +201,9 @@ function App() {
       }
       setServiceOnline(true)
       const started = await window.recallx.startScan(selected.folderId)
+      const savedFolder = { folderId: started.folder_id, name: started.folder_name }
+      setFolders(current => current.some(folder => folder.folderId === savedFolder.folderId) ? current : [...current, savedFolder])
+      setActiveFolderId(savedFolder.folderId)
       setScan({ scan_id: started.scan_id, folder_name: started.folder_name, status: 'scanning', files_seen: 0, supported_count: 0, unsupported_count: 0, total_bytes: 0, errors_count: 0, file_types: {}, files: [], error: null })
       setScanId(started.scan_id)
     } catch (reason) {
@@ -179,6 +211,26 @@ function App() {
     } finally {
       setBusy(false)
     }
+  }
+
+  async function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const query = searchQuery.trim()
+    setPage('search')
+    setError('')
+    setSearchSubmittedQuery(query)
+    if (!query) {
+      setSearchResults([])
+      return
+    }
+    if (!window.recallx) {
+      setError('Search is available in the RecallX desktop app.')
+      return
+    }
+    setSearchLoading(true)
+    try { setSearchResults(await window.recallx.searchFiles(query)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
+    finally { setSearchLoading(false) }
   }
 
   async function stopScan() {
@@ -202,26 +254,32 @@ function App() {
       <p className="sidebar-label">MENU</p>
       <nav className="side-nav" aria-label="Main navigation">
         <button className={page === 'home' ? 'nav-link active' : 'nav-link'} title="Getting started" aria-label="Getting started" onClick={() => setPage('home')}><span className="nav-symbol"><Folder size={17} /></span>Getting started</button>
+        <button className={page === 'search' ? 'nav-link active' : 'nav-link'} title="Search your files" aria-label="Search your files" onClick={() => setPage('search')}><span className="nav-symbol"><Search size={17} /></span>Search</button>
         <button className={page === 'folders' ? 'nav-link active' : 'nav-link'} title="My folders" aria-label="My folders" onClick={() => setPage('folders')}><span className="nav-symbol"><HardDrive size={17} /></span>My folders<span className="nav-badge">{folders.length}</span></button>
       </nav>
-      <div className="sidebar-tip"><span className="tip-icon"><LockKeyhole size={16} /></span><strong>Your files stay yours</strong><p>RecallX checks file details on this computer. It never uploads them.</p></div>
+      <div className="sidebar-tip"><span className="tip-icon"><LockKeyhole size={16} /></span><strong>Your files stay yours</strong><p>RecallX indexes files on this computer. It never uploads them.</p></div>
       <div className="sidebar-footer"><span className="profile-avatar">V</span><span className="profile-copy"><strong>Personal workspace</strong><small>Local library</small></span><span className="local-indicator" title="Stored on this device" /></div>
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : 'My folders'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
+      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : page === 'folders' ? 'My folders' : 'Search'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Start with a folder. RecallX builds a private, searchable map of what’s inside.</p></div><span className="phase-chip"><span /> PHASE 2 · FOLDER SCANNING</span></section>
-          <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Only names, file types, sizes, and dates are read in this step.</span></div></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 3 · PRIVATE SEARCH INDEX</span></section>
+          <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
           <section className="steps-section"><div className="section-heading"><div><p className="section-kicker">SIMPLE BY DESIGN</p><h2>Here’s how RecallX works</h2><p className="section-description">No setup wizard, no cloud account. Just three small steps.</p></div></div><div className="steps-grid">
-            <article className="step-card current"><span className="step-number">01</span><div className="step-card-icon icon-folder"><Folder size={20} /></div><h3>Add a folder</h3><p>You choose exactly which folder RecallX can look at.</p><span className="step-state">START HERE</span></article>
-            <article className="step-card"><span className="step-number">02</span><div className="step-card-icon icon-scan"><Search size={20} /></div><h3>See what’s inside</h3><p>Review file names, types, sizes, and last changed dates.</p><span className="step-state upcoming">NO CONTENT READ</span></article>
-            <article className="step-card"><span className="step-number">03</span><div className="step-card-icon icon-find"><Clock3 size={20} /></div><h3>Build your library</h3><p>Your folders become a helpful map for future search.</p><span className="step-state upcoming">YOUR LIBRARY</span></article>
+            <article className="step-card current"><span className="step-number">01</span><div className="step-card-icon icon-folder"><Folder size={20} /></div><h3>Add a folder</h3><p>You choose exactly which folder RecallX can look at.</p><span className="step-state">YOUR CHOICE</span></article>
+            <article className="step-card"><span className="step-number">02</span><div className="step-card-icon icon-scan"><Search size={20} /></div><h3>Index your files</h3><p>Text is extracted locally for documents you can search.</p><span className="step-state upcoming">ON THIS DEVICE</span></article>
+            <article className="step-card"><span className="step-number">03</span><div className="step-card-icon icon-find"><Clock3 size={20} /></div><h3>Find what you remember</h3><p>Search file names, folders, and indexed document text.</p><span className="step-state upcoming">PRIVATE SEARCH</span></article>
           </div></section>
           <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
+        </> : page === 'search' ? <>
+          <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, and the words inside locally indexed documents.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
+          <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
+          {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} />
         </> : <>
           <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
@@ -229,7 +287,7 @@ function App() {
             <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className="folder-row-status">{folder.scan?.status === 'complete' ? <><Check size={15} /> Scanned</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
             {scan && <ScanCard scan={scan} onCancel={() => void stopScan()} />}
             {scan?.status === 'complete' && <ScanResults scan={scan} query={fileQuery} onQuery={setFileQuery} />}
-            {scan && ['queued', 'scanning', 'cancelling'].includes(scan.status) && <section className="scan-explainer"><LockKeyhole size={16} /><span>RecallX is only reading file details. It does not open or upload your documents.</span></section>}
+          {scan && ['queued', 'scanning', 'cancelling'].includes(scan.status) && <section className="scan-explainer"><LockKeyhole size={16} /><span>RecallX extracts document text on this computer and never uploads your files.</span></section>}
           </>}
         </>}
         <footer className="page-footer"><span>RecallX keeps your digital memory close and private.</span><span>Local-first · Open source</span></footer>

@@ -28,10 +28,26 @@ interface RecallXScan {
   error: string | null
 }
 
+interface RecallXSavedFolder {
+  folder_id: string
+  name: string
+  last_scanned_at: string
+  scan: RecallXScan
+}
+
+interface RecallXSearchResult extends RecallXScanFile {
+  file_id: number
+  folder_id: string
+  folder_name: string
+  snippet: string
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
-  startScan: (folderId: string) => Promise<{ scan_id: string; folder_name: string; status: string }>
+  listFolders: () => Promise<RecallXSavedFolder[]>
+  searchFiles: (query: string, folderId?: string) => Promise<RecallXSearchResult[]>
+  startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>
   cancelScan: (scanId: string) => Promise<RecallXScan>
 }

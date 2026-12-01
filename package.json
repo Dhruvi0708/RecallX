@@ -8,8 +8,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && electron . --dev-server\"",
-    "electron:preview": "npm run build && electron ."
+    "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"node scripts/start-local-api.cjs\" \"wait-on tcp:5173 tcp:8765 && electron . --dev-server\"",
+    "electron:preview": "npm run build && concurrently -k \"node scripts/start-local-api.cjs\" \"wait-on tcp:8765 && electron .\""
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

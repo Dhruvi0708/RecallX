@@ -1,9 +1,10 @@
-"""Local API for RecallX folder discovery and metadata scanning."""
+"""Local API for RecallX folder discovery, indexing, and keyword search."""
 
 from __future__ import annotations
 
 import threading
 import uuid
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -12,8 +13,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
+from recallx_api.storage import begin_scan, end_scan, finish_scan, get_saved_scan, list_folders, search_files, stage_files
 
-app = FastAPI(title="RecallX Local API", version="0.2.0")
+app = FastAPI(title="RecallX Local API", version="0.3.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -30,6 +32,7 @@ class StartScanRequest(BaseModel):
 @dataclass
 class ScanJob:
     scan_id: str
+    folder_id: str
     folder_name: str
     folder_path: str
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -77,7 +80,14 @@ def _run_scan(scan_id: str) -> None:
                 current.files_seen = files_seen
 
     try:
-        result = scan_folder(job.folder_path, update_progress, job.cancel_event)
+        def store_batch(batch: list[dict[str, object]]) -> None:
+            stage_files(scan_id, job.folder_id, batch)
+
+        result = scan_folder(job.folder_path, update_progress, job.cancel_event, store_batch)
+        if result["status"] == "complete":
+            finish_scan(scan_id, job.folder_id, result)
+        else:
+            end_scan(scan_id, "cancelled", result)
         with _jobs_lock:
             job.status = str(result["status"])
             job.files_seen = int(result["files_seen"])
@@ -87,10 +97,14 @@ def _run_scan(scan_id: str) -> None:
             job.errors_count = int(result["errors_count"])
             job.file_types = dict(result["file_types"])
             job.files = list(result["files"])
-    except (OSError, ValueError) as error:
+    except Exception:
+        try:
+            end_scan(scan_id, "error")
+        except sqlite3.Error:
+            pass
         with _jobs_lock:
             job.status = "error"
-            job.error = str(error) or "The selected folder could not be scanned."
+            job.error = "The folder could not be indexed. Check file access and available disk space, then try again."
 
 
 @app.get("/api/health", tags=["system"])
@@ -101,27 +115,34 @@ def health_check() -> dict[str, str]:
 
 @app.post("/api/scans", status_code=202, tags=["scans"])
 def start_scan(request: StartScanRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
-    """Start a recursive metadata-only scan for a user-selected folder."""
+    """Start a local metadata and text scan for a user-selected folder."""
     try:
         folder = resolve_folder(request.folder_path)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     scan_id = uuid.uuid4().hex
-    job = ScanJob(scan_id=scan_id, folder_name=folder.name or str(folder), folder_path=str(folder))
+    try:
+        folder_id, folder_name = begin_scan(scan_id, folder)
+    except (OSError, ValueError, sqlite3.Error) as error:
+        raise HTTPException(status_code=500, detail="The local index could not be opened.") from error
+    job = ScanJob(scan_id=scan_id, folder_id=folder_id, folder_name=folder_name, folder_path=str(folder))
     with _jobs_lock:
         _jobs[scan_id] = job
     background_tasks.add_task(_run_scan, scan_id)
-    return {"scan_id": scan_id, "folder_name": job.folder_name, "status": job.status}
+    return {"scan_id": scan_id, "folder_id": folder_id, "folder_name": job.folder_name, "status": job.status}
 
 
 @app.get("/api/scans/{scan_id}", tags=["scans"])
 def get_scan(scan_id: str) -> dict[str, object]:
     with _jobs_lock:
         job = _jobs.get(scan_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="Scan not found.")
-        return _snapshot(job)
+        if job is not None:
+            return _snapshot(job)
+    saved = get_saved_scan(scan_id)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Scan not found.")
+    return saved
 
 
 @app.delete("/api/scans/{scan_id}", tags=["scans"])
@@ -134,3 +155,20 @@ def cancel_scan(scan_id: str) -> dict[str, object]:
             job.cancel_event.set()
             job.status = "cancelling"
         return _snapshot(job)
+
+
+@app.get("/api/folders", tags=["library"])
+def get_folders() -> list[dict[str, object]]:
+    """Return local folder summaries and their latest completed scan."""
+    return list_folders()
+
+
+@app.get("/api/search", tags=["search"])
+def search_library(q: str, folder_id: str | None = None) -> list[dict[str, object]]:
+    """Search indexed names, paths, and extracted text using SQLite FTS5."""
+    if not q.strip() or len(q) > 300:
+        raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
+    try:
+        return search_files(q, folder_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error

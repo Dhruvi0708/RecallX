@@ -28,6 +28,19 @@ ipcMain.handle('recallx:check-api', async event => {
   try { await callLocalApi('/api/health'); return true } catch { return false }
 })
 
+ipcMain.handle('recallx:list-folders', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/folders')
+})
+
+ipcMain.handle('recallx:search-files', async (event, query, folderId) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  const params = new URLSearchParams({ q: query })
+  if (typeof folderId === 'string' && /^[\da-f]{32}$/i.test(folderId)) params.set('folder_id', folderId)
+  return callLocalApi(`/api/search?${params.toString()}`)
+})
+
 ipcMain.handle('recallx:select-folder', async event => {
   assertTrustedSender(event)
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
