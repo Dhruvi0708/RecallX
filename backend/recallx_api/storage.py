@@ -110,6 +110,12 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 END;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 2:
+            connection.executescript("""
+                ALTER TABLE files ADD COLUMN ocr_lines_json TEXT NOT NULL DEFAULT '[]';
+                ALTER TABLE scan_staging ADD COLUMN ocr_lines_json TEXT NOT NULL DEFAULT '[]';
+                INSERT INTO schema_migrations(version, applied_at) VALUES (2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -167,14 +173,15 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
         (
             scan_id, folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
             str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]), str(item.get("text_content", "")),
+            json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")),
         )
         for item in files
     ]
     with _connect() as connection:
         connection.executemany(
             "INSERT OR REPLACE INTO scan_staging "
-            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
 
@@ -185,8 +192,8 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at) "
-            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ? "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json) "
+            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json "
             "FROM scan_staging WHERE scan_id=?",
             (now, scan_id),
         )
@@ -293,7 +300,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
     with _connect() as connection:
         rows = connection.execute(
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
-            "f.category, f.size_bytes, f.modified_at, "
+            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, "
             "snippet(files_fts, 2, '', '', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
             "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
             f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?",
@@ -305,9 +312,26 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
             "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
             "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
             "snippet": row["snippet"] or row["relative_path"],
+            "ocr_lines": json.loads(row["ocr_lines_json"]),
         }
         for row in rows
     ]
+
+
+def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
+    """Resolve a file preview only when it remains inside its indexed folder."""
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT folders.path AS folder_path, files.relative_path, files.extension "
+            "FROM files JOIN folders ON folders.id=files.folder_id WHERE files.id=?",
+            (file_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    root = Path(row["folder_path"]).resolve(strict=True)
+    target = (root / row["relative_path"]).resolve(strict=True)
+    target.relative_to(root)
+    return target, str(row["extension"]).casefold()
 
 
 def get_saved_scan(scan_id: str) -> dict[str, object] | None:

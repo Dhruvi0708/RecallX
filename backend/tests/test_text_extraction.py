@@ -1,8 +1,12 @@
 import zipfile
+from types import SimpleNamespace
 
+import numpy as np
 import pymupdf
+from PIL import Image
 
-from recallx_api.text_extraction import extract_text
+from recallx_api import text_extraction
+from recallx_api.text_extraction import extract_content, extract_text
 
 
 def test_extracts_searchable_pdf_text(tmp_path) -> None:
@@ -29,3 +33,39 @@ def test_extracts_shared_string_values_from_xlsx(tmp_path) -> None:
         )
 
     assert "Deadlock prevention strategies" in extract_text(path)
+
+
+def test_ocr_extracts_image_text_and_normalized_boxes(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "screenshot.png"
+    Image.new("RGB", (100, 50), "white").save(path)
+    output = SimpleNamespace(
+        txts=("invoice number",),
+        scores=(0.93,),
+        boxes=np.array([[[10, 10], [50, 10], [50, 30], [10, 30]]]),
+    )
+    monkeypatch.setattr(text_extraction, "_ocr_engine", lambda: lambda image: output)
+
+    text, lines = extract_content(path)
+
+    assert text == "invoice number"
+    assert lines == [{"text": "invoice number", "confidence": 0.93, "box": [0.1, 0.2, 0.4, 0.4]}]
+
+
+def test_ocr_indexes_scanned_pdf_pages(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "scan.pdf"
+    document = pymupdf.open()
+    document.new_page(width=320, height=240)
+    document.save(path)
+    document.close()
+    output = SimpleNamespace(
+        txts=("semester schedule",),
+        scores=(0.88,),
+        boxes=np.array([[[20, 25], [120, 25], [120, 45], [20, 45]]]),
+    )
+    monkeypatch.setattr(text_extraction, "_ocr_engine", lambda: lambda image: output)
+
+    text, lines = extract_content(path)
+
+    assert text == "semester schedule"
+    assert lines[0]["page_number"] == 1
+    assert lines[0]["confidence"] == 0.88

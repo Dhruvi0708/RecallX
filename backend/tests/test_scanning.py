@@ -1,8 +1,12 @@
 from fastapi import BackgroundTasks
+from PIL import Image
+from types import SimpleNamespace
+import numpy as np
 
 from recallx_api.main import StartScanRequest, get_scan, start_scan
 from recallx_api.scanner import scan_folder
 import threading
+from recallx_api import text_extraction
 
 
 def test_folder_scan_collects_metadata_for_supported_files(tmp_path) -> None:
@@ -73,3 +77,28 @@ def test_cancelled_scan_keeps_the_previous_committed_index(tmp_path, monkeypatch
     assert second_name == folder.name
     assert [item["name"] for item in search_files("previous indexed")] == ["old.md"]
     assert search_files("partial uncommitted") == []
+
+
+def test_scan_indexes_image_ocr_and_persists_regions(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    Image.new("RGB", (100, 50), "white").save(tmp_path / "board.png")
+    output = SimpleNamespace(
+        txts=("project deadline",),
+        scores=(0.96,),
+        boxes=np.array([[[10, 10], [60, 10], [60, 25], [10, 25]]]),
+    )
+    monkeypatch.setattr(text_extraction, "_ocr_engine", lambda: lambda image: output)
+    tasks = BackgroundTasks()
+
+    created = start_scan(StartScanRequest(folder_path=str(tmp_path)), tasks)
+    task = tasks.tasks[0]
+    task.func(*task.args, **task.kwargs)
+
+    from recallx_api.storage import search_files
+
+    results = search_files("deadline")
+    assert len(results) == 1
+    assert results[0]["ocr_lines"][0]["text"] == "project deadline"
+    assert results[0]["ocr_lines"][0]["confidence"] == 0.96
+    assert results[0]["ocr_lines"][0]["box"] == [0.1, 0.2, 0.5, 0.3]
+    assert created["folder_id"]

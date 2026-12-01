@@ -45,6 +45,23 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   return callLocalApi(`/api/search?${params.toString()}`)
 })
 
+ipcMain.handle('recallx:file-preview', async (event, fileId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid image preview request.')
+  let response
+  try { response = await fetch(`${apiUrl}/api/files/${fileId}/preview`) }
+  catch { throw new Error('RecallX could not reach the local image preview.') }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.detail || 'This image preview is unavailable.')
+  }
+  const type = response.headers.get('content-type') || 'application/octet-stream'
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) throw new Error('RecallX received an unsupported preview type.')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  if (bytes.length > 16 * 1024 * 1024) throw new Error('This image is too large to preview in RecallX.')
+  return `data:${type};base64,${bytes.toString('base64')}`
+})
+
 ipcMain.handle('recallx:select-folder', async event => {
   assertTrustedSender(event)
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })

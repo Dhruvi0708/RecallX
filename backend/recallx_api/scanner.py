@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from recallx_api.text_extraction import extract_text_with_errors
+from recallx_api.text_extraction import extract_content
 
 SUPPORTED_TYPES = {
     ".pdf": "Document", ".doc": "Document", ".docx": "Document", ".txt": "Document",
@@ -87,12 +87,17 @@ def scan_folder(
                         "size_bytes": details.st_size,
                         "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
                     }
-                    text_content, extraction_error = extract_text_with_errors(Path(entry.path))
+                    try:
+                        text_content, ocr_lines = extract_content(Path(entry.path))
+                        extraction_error = False
+                    except Exception:
+                        text_content, ocr_lines, extraction_error = "", [], True
                     metadata["text_content"] = text_content
+                    metadata["ocr_lines"] = ocr_lines
                     if extraction_error:
                         errors_count += 1
                     batch.append(metadata)
-                    previews.append({key: value for key, value in metadata.items() if key != "text_content"})
+                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines"}})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
                     if len(batch) >= 100:

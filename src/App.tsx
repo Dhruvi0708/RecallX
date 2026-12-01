@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  AlertCircle, ArrowRight, Check, ChevronRight, Clock3, FileArchive, FileCode2, FileImage,
+  AlertCircle, ArrowRight, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
   FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
   ShieldCheck, Sun, X,
 } from 'lucide-react'
@@ -93,7 +93,7 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
   </section>
 }
 
-function SearchResults({ results, loading, query }: { results: RecallXSearchResult[]; loading: boolean; query: string }) {
+function SearchResults({ results, loading, query, onPreview, previewingFileId }: { results: RecallXSearchResult[]; loading: boolean; query: string; onPreview: (result: RecallXSearchResult) => void; previewingFileId: number }) {
   if (!query.trim()) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
   if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No files match these filters</strong><span>Try another phrase or broaden your folder and file type filters.</span></div>
@@ -101,10 +101,23 @@ function SearchResults({ results, loading, query }: { results: RecallXSearchResu
     <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</p></div><span className="file-count-pill">On this device</span></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span></div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
+      {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
   </section>
+}
+
+function ScreenshotPreview({ result, imageUrl, query, onClose }: { result: RecallXSearchResult; imageUrl: string; query: string; onClose: () => void }) {
+  const words = query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || []
+  const confidentLines = result.ocr_lines.filter(line => line.confidence >= 0.5 && (!words.length || words.some(word => line.text.toLocaleLowerCase().includes(word))))
+  return <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="preview-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
+      <header className="preview-header"><div><p className="section-kicker">SCREENSHOT MEMORY</p><h2 id="preview-title">{result.name}</h2><p>{result.folder_name} · {result.relative_path}</p></div><button onClick={onClose} aria-label="Close image preview"><X size={19} /></button></header>
+      <div className="preview-stage"><div className="preview-image-wrap"><img src={imageUrl} alt={`Preview of ${result.name}`} />{confidentLines.map((line, index) => <span key={`${line.text}-${index}`} className="ocr-highlight-box" style={{ left: `${line.box[0] * 100}%`, top: `${line.box[1] * 100}%`, width: `${line.box[2] * 100}%`, height: `${line.box[3] * 100}%` }} title={`${line.text} · ${Math.round(line.confidence * 100)}% confidence`} />)}</div></div>
+      <footer className="preview-footer"><span><strong>{result.ocr_lines.length}</strong> recognized text {result.ocr_lines.length === 1 ? 'line' : 'lines'}{confidentLines.length > 0 && words.length > 0 ? ' · matching regions highlighted' : ''}</span><span>{result.ocr_lines.length ? `${Math.round(result.ocr_lines.reduce((sum, line) => sum + line.confidence, 0) / result.ocr_lines.length * 100)}% average confidence` : 'No text found in this image'}</span></footer>
+    </section>
+  </div>
 }
 
 function FileTypeIcon({ category }: { category: string }) {
@@ -126,6 +139,8 @@ function App() {
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
   const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
+  const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
+  const [previewingFileId, setPreviewingFileId] = useState(0)
   const [searchLoading, setSearchLoading] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -244,6 +259,14 @@ function App() {
     finally { setSearchLoading(false) }
   }
 
+  async function openImagePreview(result: RecallXSearchResult) {
+    if (!window.recallx) return
+    setPreviewingFileId(result.file_id)
+    try { setImagePreview({ result, url: await window.recallx.getFilePreview(result.file_id) }) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The image preview could not be opened.') }
+    finally { setPreviewingFileId(0) }
+  }
+
   async function stopScan() {
     if (!scan || !window.recallx) return
     try { setScan(await window.recallx.cancelScan(scan.scan_id)) }
@@ -276,7 +299,7 @@ function App() {
       <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : page === 'folders' ? 'My folders' : 'Search'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 4 · SMARTER SEARCH</span></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 6 · SCREENSHOT OCR</span></section>
           <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
@@ -287,7 +310,7 @@ function App() {
           </div></section>
           <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
         </> : page === 'search' ? <>
-          <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, and the words inside locally indexed documents.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
+          <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
           {searchSubmittedQuery && <section className="search-filter-panel" aria-label="Search filters">
             <div className="filter-panel-heading"><span className="filter-heading-icon"><Search size={15} /></span><div><strong>Refine your results</strong><small>Choose where to look and how to sort matches.</small></div><button type="button" className="clear-filters" onClick={() => void updateSearchFilters({ sort: 'relevance' })}>Clear filters</button></div>
@@ -298,7 +321,7 @@ function App() {
             </div>
           </section>}
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} />
+          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} />
         </> : <>
           <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
@@ -312,6 +335,7 @@ function App() {
         <footer className="page-footer"><span>RecallX keeps your digital memory close and private.</span><span>Local-first · Open source</span></footer>
       </div>
     </main>
+    {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} />}
   </div>
 }
 

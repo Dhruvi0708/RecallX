@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import functools
 import re
 import zipfile
 from pathlib import Path
@@ -11,10 +12,97 @@ from xml.etree import ElementTree
 
 MAX_TEXT_BYTES = 40 * 1024 * 1024
 MAX_EXTRACTED_CHARACTERS = 500_000
+MAX_OCR_LINES = 500
+MAX_IMAGE_PIXELS = 40_000_000
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py",
     ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp",
 }
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+
+
+@functools.lru_cache(maxsize=1)
+def _ocr_engine():
+    from rapidocr import RapidOCR
+
+    return RapidOCR()
+
+
+def _ocr_image(image, width: int, height: int, page_number: int | None = None) -> tuple[str, list[dict[str, object]]]:
+    result = _ocr_engine()(image)
+    lines: list[dict[str, object]] = []
+    texts = result.txts if result is not None and result.txts is not None else ()
+    scores = result.scores if result is not None and result.scores is not None else ()
+    boxes = result.boxes if result is not None and result.boxes is not None else ()
+    for text, confidence, box in zip(texts, scores, boxes):
+        if len(lines) >= MAX_OCR_LINES:
+            break
+        value = str(text).strip()
+        if not value:
+            continue
+        points = list(box)
+        left = max(0.0, min(float(point[0]) for point in points) / width)
+        top = max(0.0, min(float(point[1]) for point in points) / height)
+        right = min(1.0, max(float(point[0]) for point in points) / width)
+        bottom = min(1.0, max(float(point[1]) for point in points) / height)
+        line: dict[str, object] = {
+            "text": value,
+            "confidence": round(float(confidence), 4),
+            "box": [round(left, 5), round(top, 5), round(max(0.0, right - left), 5), round(max(0.0, bottom - top), 5)],
+        }
+        if page_number is not None:
+            line["page_number"] = page_number
+        lines.append(line)
+    return "\n".join(str(line["text"]) for line in lines), lines
+
+
+def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
+    """Extract document text and OCR lines locally; boxes are normalized to 0–1."""
+    try:
+        if path.stat().st_size > MAX_TEXT_BYTES:
+            return "", []
+    except OSError:
+        return "", []
+
+    extension = path.suffix.casefold()
+    if extension in IMAGE_EXTENSIONS:
+        import cv2
+
+        image = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if image is None:
+            return "", []
+        height, width = image.shape[:2]
+        if width * height > MAX_IMAGE_PIXELS:
+            return "", []
+        return _ocr_image(image, width, height)
+
+    if extension == ".pdf":
+        import cv2
+        import numpy as np
+        import pymupdf
+
+        with pymupdf.open(path) as document:
+            texts: list[str] = []
+            ocr_lines: list[dict[str, object]] = []
+            total = 0
+            for page in document:
+                page_text = page.get_text().strip()
+                if not page_text:
+                    if page.rect.width * page.rect.height * (160 / 72) ** 2 > MAX_IMAGE_PIXELS:
+                        texts.append("")
+                        continue
+                    pixmap = page.get_pixmap(dpi=160, alpha=False)
+                    rgb = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, pixmap.n)
+                    image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+                    page_text, lines = _ocr_image(image, pixmap.width, pixmap.height, page.number + 1)
+                    ocr_lines.extend(lines[: max(0, MAX_OCR_LINES - len(ocr_lines))])
+                texts.append(page_text)
+                total += len(page_text)
+                if total >= MAX_EXTRACTED_CHARACTERS:
+                    break
+            return _limit("\n".join(texts)), ocr_lines
+
+    return extract_text(path), []
 
 
 def _limit(text: str) -> str:

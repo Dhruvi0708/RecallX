@@ -9,11 +9,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
-from recallx_api.storage import begin_scan, end_scan, finish_scan, get_saved_scan, list_folders, search_files, stage_files
+from recallx_api.storage import begin_scan, end_scan, finish_scan, get_indexed_file_path, get_saved_scan, list_folders, search_files, stage_files
 
 app = FastAPI(title="RecallX Local API", version="0.3.0")
 app.add_middleware(
@@ -172,3 +173,21 @@ def search_library(q: str, folder_id: str | None = None, category: str | None = 
         return search_files(q, folder_id, category=category, sort=sort)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
+
+
+@app.get("/api/files/{file_id}/preview", tags=["library"])
+def preview_indexed_image(file_id: int) -> FileResponse:
+    """Preview a supported image only while its path stays inside its indexed folder."""
+    try:
+        indexed = get_indexed_file_path(file_id)
+        if indexed is None:
+            raise HTTPException(status_code=404, detail="That image is no longer in the local index.")
+        path, extension = indexed
+        if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
+            raise HTTPException(status_code=415, detail="Preview is available for indexed images only.")
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="This image is too large to preview in RecallX.")
+        media_type = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[extension]
+        return FileResponse(path, media_type=media_type)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise HTTPException(status_code=404, detail="The indexed image could not be opened.") from error

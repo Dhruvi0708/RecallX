@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('recallx', {
   selectFolder: () => ipcRenderer.invoke('recallx:select-folder'),
   listFolders: () => ipcRenderer.invoke('recallx:list-folders'),
   searchFiles: (query, filters) => ipcRenderer.invoke('recallx:search-files', query, filters),
+  getFilePreview: fileId => ipcRenderer.invoke('recallx:file-preview', fileId),
   startScan: folderId => ipcRenderer.invoke('recallx:start-scan', folderId),
   getScan: scanId => ipcRenderer.invoke('recallx:get-scan', scanId),
   cancelScan: scanId => ipcRenderer.invoke('recallx:cancel-scan', scanId),

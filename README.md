@@ -7,13 +7,16 @@ RecallX is a local-first desktop app that helps people find information across t
 - Choose folders from the native Electron folder picker. Completed indexes persist across restarts.
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.
+- OCR screenshots, PNG/JPG/WEBP images, and image-only PDF pages on the local CPU; search recognized text and preview the source image with OCR region overlays and confidence details.
 - Search indexed file names, folder paths, and extracted document text from the Search page.
 - Refine search results by folder and file category, then sort by best match, most recently modified, or name.
 - Review file names, types, sizes, modified dates, and matching text snippets.
 - See scan progress, stop an active scan, and review file counts by type.
 - Switch between light and dark appearance. The choice is remembered on this device.
 
-RecallX reads supported document text to build its search index. It does not modify or upload original files. OCR for image-only PDFs and screenshots, semantic search, and AI answers are later milestones. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`), images, and archives are listed as metadata but do not yet have text extraction.
+RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not modify or upload original files. Local embeddings, hybrid semantic search, and AI answers are later milestones. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`) and archives are listed as metadata but do not yet have text extraction.
+
+After installing this update, scan your folders again to add OCR text and screenshot preview data to existing library entries.
 
 Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and markup files, and ZIP metadata. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
 
@@ -51,7 +54,7 @@ npm run electron:dev
 For the built desktop preview, run `npm run electron:preview`. `npm run dev` starts the visual browser preview; native folder selection and local indexing require Electron.
 
 The SQLite database is stored at `%LOCALAPPDATA%\RecallX\recallx.sqlite3` on Windows. It is local application data and is not part of the repository.
-The index contains extracted document text and is not separately encrypted yet; access follows the current Windows account's file permissions.
+The index contains extracted document text and OCR line coordinates/confidence and is not separately encrypted yet; access follows the current Windows account's file permissions. OCR uses RapidOCR with ONNX Runtime on the local CPU. OCR boxes and confidence values are saved locally for screenshot preview overlays.
 
 ## Local API
 
@@ -61,6 +64,7 @@ The index contains extracted document text and is not separately encrypted yet; 
 - `DELETE /api/scans/{scan_id}` requests cancellation.
 - `GET /api/folders` returns saved folders and the latest completed scan summaries.
 - `GET /api/search?q=...` searches file names, folder paths, and extracted text using FTS5. Optional `folder_id`, `category`, and `sort` parameters narrow or reorder results.
+- `GET /api/files/{file_id}/preview` streams an indexed image preview from its original folder after verifying it remains inside the selected library.
 
 Run the API on loopback only. The desktop main process keeps the selected absolute folder path and passes it to the local service; the renderer receives only a temporary folder ID. Do not expose this API to other devices.
 
