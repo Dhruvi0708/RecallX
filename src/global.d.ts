@@ -42,6 +42,7 @@ interface RecallXSearchResult extends RecallXScanFile {
   snippet: string
   ocr_lines: Array<{ text: string; confidence: number; box: [number, number, number, number]; page_number?: number }>
   score?: number
+  match_type?: 'keyword' | 'meaning' | 'both'
 }
 
 interface RecallXSearchFilters {
@@ -70,6 +71,7 @@ interface RecallXDesktopBridge {
   listFolders: () => Promise<RecallXSavedFolder[]>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   semanticSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  hybridSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   getSemanticStatus: () => Promise<RecallXSemanticStatus>
   startSemanticIndex: () => Promise<{ job_id: string }>
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>

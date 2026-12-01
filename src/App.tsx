@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import {
   AlertCircle, ArrowRight, BrainCircuit, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
   FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
-  ShieldCheck, Sun, X,
+  ShieldCheck, Sparkles, Sun, X,
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search'
@@ -101,7 +101,7 @@ function SearchResults({ results, loading, query, onPreview, previewingFileId }:
     <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</p></div><span className="file-count-pill">On this device</span></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
       {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
@@ -139,7 +139,7 @@ function App() {
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
   const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
-  const [searchMode, setSearchMode] = useState<'keyword' | 'semantic'>('keyword')
+  const [searchMode, setSearchMode] = useState<'keyword' | 'semantic' | 'hybrid'>('hybrid')
   const [semanticStatus, setSemanticStatus] = useState<RecallXSemanticStatus>({ model_name: 'BAAI/bge-small-en-v1.5', status: 'disabled', indexed_files: 0, total_files: 0, passage_count: 0, error: null })
   const [semanticJobId, setSemanticJobId] = useState('')
   const [semanticBusy, setSemanticBusy] = useState(false)
@@ -291,14 +291,14 @@ function App() {
     finally { setSearchLoading(false) }
   }
 
-  async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' = searchMode) {
+  async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' | 'hybrid' = searchMode) {
     if (!window.recallx) throw new Error('Search is available in the RecallX desktop app.')
-    return mode === 'semantic'
-      ? window.recallx.semanticSearch(query, filters)
-      : window.recallx.searchFiles(query, filters)
+    if (mode === 'semantic') return window.recallx.semanticSearch(query, filters)
+    if (mode === 'hybrid') return window.recallx.hybridSearch(query, filters)
+    return window.recallx.searchFiles(query, filters)
   }
 
-  async function updateSearchMode(mode: 'keyword' | 'semantic') {
+  async function updateSearchMode(mode: 'keyword' | 'semantic' | 'hybrid') {
     setSearchMode(mode)
     if (!searchSubmittedQuery || !window.recallx) return
     setSearchLoading(true)
@@ -373,7 +373,7 @@ function App() {
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
-          <div className="search-mode-row"><span className="mode-label">SEARCH MODE</span><div className="search-mode-switch" role="group" aria-label="Search mode"><button type="button" className={searchMode === 'keyword' ? 'selected' : ''} aria-pressed={searchMode === 'keyword'} onClick={() => void updateSearchMode('keyword')}>Keywords</button><button type="button" className={searchMode === 'semantic' ? 'selected' : ''} aria-pressed={searchMode === 'semantic'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Find passages by meaning' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('semantic')}><BrainCircuit size={15} />Meaning</button></div><span className="mode-note">{searchMode === 'semantic' ? 'Find related ideas, even when the words differ.' : 'Exact words, phrases, and prefixes.'}</span></div>
+          <div className="search-mode-row"><span className="mode-label">SEARCH MODE</span><div className="search-mode-switch" role="group" aria-label="Search mode"><button type="button" className={searchMode === 'hybrid' ? 'selected' : ''} aria-pressed={searchMode === 'hybrid'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Combine exact matches with meaning matches' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('hybrid')}><Sparkles size={14} />Hybrid</button><button type="button" className={searchMode === 'keyword' ? 'selected' : ''} aria-pressed={searchMode === 'keyword'} onClick={() => void updateSearchMode('keyword')}>Keywords</button><button type="button" className={searchMode === 'semantic' ? 'selected' : ''} aria-pressed={searchMode === 'semantic'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Find passages by meaning' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('semantic')}><BrainCircuit size={15} />Meaning</button></div><span className="mode-note">{searchMode === 'hybrid' ? 'Best of both: exact words and related ideas.' : searchMode === 'semantic' ? 'Find related ideas, even when the words differ.' : 'Exact words, phrases, and prefixes.'}</span></div>
           <section className={`semantic-card semantic-${semanticStatus.status}`} aria-live="polite">
             <span className="semantic-icon"><BrainCircuit size={18} /></span><div className="semantic-copy"><strong>{semanticStatus.status === 'ready' ? 'Meaning search is ready' : semanticStatus.status === 'indexing' ? 'Building your local meaning index' : semanticStatus.status === 'failed' ? 'Meaning search needs attention' : semanticStatus.status === 'needs_refresh' ? 'Refresh your meaning index' : 'Search by meaning, privately'}</strong><p>{semanticStatus.status === 'ready' ? `${semanticStatus.indexed_files.toLocaleString()} files · ${semanticStatus.passage_count.toLocaleString()} passages · works offline on this device.` : semanticStatus.status === 'indexing' ? semanticStatus.indexed_files ? `Preparing ${semanticStatus.indexed_files.toLocaleString()} of ${semanticStatus.total_files.toLocaleString()} files.` : 'Preparing the local model. The first download can take a few minutes.' : semanticStatus.status === 'failed' ? semanticStatus.error || 'The model could not be prepared. You can retry when ready.' : semanticStatus.status === 'needs_refresh' ? 'New or changed files were found. Refresh to include them in meaning search.' : semanticStatus.total_files ? 'The model downloads once. Your document contents stay on this device as RecallX builds a meaning index.' : 'Add and scan a folder first. Meaning search uses the text already indexed on this device.'}</p>
               {semanticStatus.status === 'indexing' && <div className="semantic-progress"><span className={semanticStatus.indexed_files ? '' : 'indeterminate'} style={{ width: semanticStatus.indexed_files ? `${Math.min(100, semanticStatus.indexed_files / Math.max(semanticStatus.total_files, 1) * 100)}%` : undefined }} /></div>}

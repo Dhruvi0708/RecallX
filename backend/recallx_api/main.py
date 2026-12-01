@@ -280,6 +280,53 @@ def search_semantically(q: str, folder_id: str | None = None, category: str | No
         raise HTTPException(status_code=400, detail="The semantic search request could not be processed.") from error
 
 
+@app.get("/api/hybrid/search", tags=["search"])
+def search_hybrid(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+    """Fuse local full-text and meaning results with weighted reciprocal rank fusion."""
+    if not q.strip() or len(q) > 300:
+        raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
+    if get_semantic_status()["status"] != "ready":
+        raise HTTPException(status_code=409, detail="Build or refresh your local meaning index before using hybrid search.")
+    if sort not in {"relevance", "recent", "name"}:
+        raise HTTPException(status_code=400, detail="The search order is not supported.")
+    try:
+        lexical = search_files(q, folder_id, category=category, sort="relevance", limit=100)
+        semantic = query_semantic_index(MODEL_NAME, embed_query(q), folder_id, category, limit=100)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="The hybrid search request could not be processed.") from error
+
+    # Reciprocal rank fusion combines unlike keyword and cosine scores without
+    # pretending they share a numeric scale. A small semantic weight preference
+    # improves natural-language queries while exact text remains strongly ranked.
+    k = 60
+    weighted = (("keyword", lexical, 0.45), ("meaning", semantic, 0.55))
+    merged: dict[int, dict[str, object]] = {}
+    for source, rows, weight in weighted:
+        for rank, row in enumerate(rows, 1):
+            file_id = int(row["file_id"])
+            item = merged.get(file_id)
+            if item is None:
+                item = {**row, "score": 0.0, "match_type": source}
+                merged[file_id] = item
+            else:
+                item["match_type"] = "both"
+                # Prefer lexical excerpts when both retrievers locate the file.
+                if source == "keyword":
+                    item["snippet"] = row["snippet"]
+            item["score"] = float(item["score"]) + weight / (k + rank)
+    max_score = (0.45 + 0.55) / (k + 1)
+    results = list(merged.values())
+    for item in results:
+        item["score"] = round(float(item["score"]) / max_score, 5)
+    if sort == "recent":
+        results.sort(key=lambda item: (str(item["modified_at"]), float(item["score"])), reverse=True)
+    elif sort == "name":
+        results.sort(key=lambda item: (str(item["name"]).casefold(), -float(item["score"])))
+    else:
+        results.sort(key=lambda item: float(item["score"]), reverse=True)
+    return results[:100]
+
+
 @app.get("/api/files/{file_id}/preview", tags=["library"])
 def preview_indexed_image(file_id: int) -> FileResponse:
     """Preview a supported image only while its path stays inside its indexed folder."""
