@@ -51,7 +51,18 @@ pip install -r requirements.txt
 cd ..
 ```
 
-From the project root, launch the desktop app and local scanner together:
+On macOS and Linux, use the native Python environment activation command:
+
+```sh
+cd backend
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+cd ..
+npm install
+```
+
+From the project root on Windows, macOS, or Linux, launch the desktop app and local scanner together:
 
 ```powershell
 npm run electron:dev
@@ -59,18 +70,24 @@ npm run electron:dev
 
 For the built desktop preview, run `npm run electron:preview`. `npm run dev` starts the visual browser preview; native folder selection and local indexing require Electron.
 
-To build the Windows x64 installer from a Windows development machine, run:
+Build a native desktop release from a matching operating system and architecture. The backend and Electron app contain native libraries, so cross-compiling releases is not supported.
+
+On Windows x64, run:
 
 ```powershell
 npm run package:win
 ```
 
-The installer is written to `release/RecallX-0.1.0-Windows-x64.exe`. It bundles the Electron desktop app and the Python API with its OCR, PDF, and semantic-search dependencies, so end users do not need Node.js or Python. Semantic model weights are downloaded locally the first time meaning search is enabled; local AI answers remain optional and require Ollama.
+The installer is written to `release/RecallX-0.1.0-Windows-x64.exe`.
 
-The SQLite database is stored at `%LOCALAPPDATA%\RecallX\recallx.sqlite3` on Windows. It is local application data and is not part of the repository.
-The index contains extracted document text, OCR line coordinates/confidence, and semantic vectors; it is not separately encrypted yet and access follows the current Windows account's file permissions. OCR uses RapidOCR with ONNX Runtime; semantic embeddings use FastEmbed on the local CPU. OCR boxes and confidence values are saved locally for screenshot preview overlays. The optional semantic model is cached in the RecallX application-data folder; after the first model download, semantic and hybrid search work offline.
+On Linux x64, run `npm run package:linux` to build an AppImage and Debian package in `release/`. On macOS, run `npm run package:mac` on the target Mac to build a DMG and ZIP for that machine's architecture. The macOS build creates its native `.icns` icon with the bundled `sips` and `iconutil` tools. Each native release bundles the Electron desktop app and Python API with OCR, PDF, and semantic-search dependencies, so end users do not need Node.js or Python. Semantic model weights are downloaded locally the first time meaning search is enabled; local AI answers remain optional and require Ollama.
 
-To enable private AI answers, install [Ollama for Windows](https://ollama.com/download/windows), then run `ollama pull qwen2.5:1.5b-instruct`. The model download is about 986 MB. RecallX calls Ollama through its loopback API and shows the retrieved source passages with the answer. AI answers use the local model and do not use the InsForge AI gateway.
+The package scripts check that Node.js and the backend Python environment use the same architecture. Linux packages currently target x64; macOS uses the native architecture of the build machine. Code signing and notarization are not configured yet.
+
+The local database and search models are stored in the current user's application data: `%LOCALAPPDATA%\RecallX` on Windows, `~/Library/Application Support/RecallX` on macOS, and `$XDG_DATA_HOME/RecallX` (or `~/.local/share/RecallX`) on Linux. This data is not part of the repository.
+The index contains extracted document text, OCR line coordinates/confidence, and semantic vectors; it is not separately encrypted yet and access follows the current OS account's file permissions. OCR uses RapidOCR with ONNX Runtime; semantic embeddings use FastEmbed on the local CPU. OCR boxes and confidence values are saved locally for screenshot preview overlays. The optional semantic model is cached in the RecallX application-data folder; after the first model download, semantic and hybrid search work offline.
+
+To enable private AI answers, install Ollama for your operating system from [ollama.com](https://ollama.com), then run `ollama pull qwen2.5:1.5b-instruct`. The model download is about 986 MB. RecallX calls Ollama through its loopback API and shows the retrieved source passages with the answer. AI answers use the local model and do not use the InsForge AI gateway.
 
 ## Local API
 

@@ -1,8 +1,8 @@
 const { spawn } = require('node:child_process')
 const { randomBytes } = require('node:crypto')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
+const { recallxDataDirectory } = require('../electron/app-data.cjs')
 
 const root = path.resolve(__dirname, '..')
 const backend = path.join(root, 'backend')
@@ -18,8 +18,7 @@ if (!fs.existsSync(python)) {
   process.exit(1)
 }
 
-const dataRoot = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share')
-const dataDirectory = path.join(dataRoot, 'RecallX')
+const dataDirectory = recallxDataDirectory()
 const tokenPath = path.join(dataDirectory, 'local-api.token')
 const apiToken = randomBytes(32).toString('hex')
 fs.mkdirSync(dataDirectory, { recursive: true })
@@ -31,7 +30,7 @@ const server = spawn(python, [
   cwd: backend,
   stdio: 'inherit',
   windowsHide: true,
-  env: { ...process.env, RECALLX_API_TOKEN: apiToken },
+  env: { ...process.env, RECALLX_API_TOKEN: apiToken, RECALLX_DATA_DIR: dataDirectory },
 })
 
 process.on('exit', () => {

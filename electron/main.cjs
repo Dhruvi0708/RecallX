@@ -1,13 +1,13 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const fs = require('node:fs')
-const os = require('node:os')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { randomBytes, randomUUID } = require('node:crypto')
+const { recallxDataDirectory } = require('./app-data.cjs')
 
 const apiUrl = 'http://127.0.0.1:8765'
-const dataRoot = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share')
-const apiTokenPath = path.join(dataRoot, 'RecallX', 'local-api.token')
+const dataDirectory = recallxDataDirectory()
+const apiTokenPath = path.join(dataDirectory, 'local-api.token')
 let apiToken = ''
 let apiProcess = null
 const selectedFolders = new Map()
@@ -31,7 +31,8 @@ async function startBundledApi() {
   fs.mkdirSync(path.dirname(apiTokenPath), { recursive: true })
   fs.writeFileSync(apiTokenPath, token, { encoding: 'utf8', mode: 0o600 })
   apiToken = token
-  const executable = path.join(process.resourcesPath, 'recallx-api', 'recallx-api.exe')
+  const executableName = process.platform === 'win32' ? 'recallx-api.exe' : 'recallx-api'
+  const executable = path.join(process.resourcesPath, 'recallx-api', executableName)
   if (!fs.existsSync(executable)) {
     removeApiToken(token)
     throw new Error('The bundled RecallX local service is missing. Reinstall the app and try again.')
@@ -39,7 +40,7 @@ async function startBundledApi() {
   let processError = null
   apiProcess = spawn(executable, [], {
     cwd: path.dirname(executable),
-    env: { ...process.env, RECALLX_API_TOKEN: token },
+    env: { ...process.env, RECALLX_API_TOKEN: token, RECALLX_DATA_DIR: dataDirectory },
     stdio: 'ignore',
     windowsHide: true,
   })

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import uuid
 from contextlib import contextmanager
@@ -23,8 +24,15 @@ def database_path() -> Path:
     override = os.environ.get("RECALLX_DATABASE_PATH")
     if override:
         return Path(override).expanduser().resolve()
-    root = os.environ.get("LOCALAPPDATA")
-    base = Path(root) if root else Path.home() / ".local" / "share"
+    data_directory = os.environ.get("RECALLX_DATA_DIR")
+    if data_directory:
+        return Path(data_directory).expanduser().resolve() / "recallx.sqlite3"
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     return base / "RecallX" / "recallx.sqlite3"
 
 

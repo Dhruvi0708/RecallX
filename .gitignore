@@ -14,6 +14,7 @@ __pycache__/
 .env.*.local
 *.sqlite*
 *.db
+assets/recallx.icns
 
 # InsForge & AI agent skills
 .insforge

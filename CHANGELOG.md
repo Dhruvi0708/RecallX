@@ -10,3 +10,4 @@
 - Updated semantic retrieval to score embedding rows in bounded NumPy batches instead of loading the full vector index into memory at once.
 - Added a Windows x64 NSIS installer configuration and a PyInstaller-bundled local API, so installed users do not need a separate Python runtime.
 - Added RecallX branding to the Windows application and installer icons, plus an installer build command and setup notes.
+- Added native Linux AppImage/Debian and macOS DMG/ZIP package targets, OS-native data directories, and a platform-matched bundled API launcher.

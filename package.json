@@ -2,7 +2,7 @@
   "name": "recallx",
   "private": true,
   "version": "0.1.0",
-  "description": "Private, local-first file and knowledge search for Windows.",
+  "description": "Private, local-first file and knowledge search for your desktop.",
   "author": "RecallX contributors",
   "type": "module",
   "main": "electron/main.cjs",
@@ -13,7 +13,10 @@
     "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"node scripts/start-local-api.cjs\" \"wait-on tcp:5173 tcp:8765 && electron . --dev-server\"",
     "electron:preview": "npm run build && concurrently -k \"node scripts/start-local-api.cjs\" \"wait-on tcp:8765 && electron .\"",
     "backend:package": "node scripts/package-backend.cjs",
-    "package:win": "npm run build && npm run backend:package && electron-builder --win nsis --x64"
+    "icon:mac": "sh scripts/create-mac-icon.sh",
+    "package:win": "node scripts/check-build-platform.cjs win32 && npm run build && npm run backend:package && electron-builder --win nsis --x64",
+    "package:linux": "node scripts/check-build-platform.cjs linux && npm run build && npm run backend:package && electron-builder --linux AppImage deb --x64",
+    "package:mac": "node scripts/check-build-platform.cjs mac && npm run build && npm run icon:mac && npm run backend:package && electron-builder --mac dmg zip"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -47,6 +50,18 @@
       "icon": "assets/recallx.ico",
       "target": [{ "target": "nsis", "arch": ["x64"] }],
       "artifactName": "RecallX-${version}-Windows-${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "assets/recallx.icns",
+      "target": ["dmg", "zip"],
+      "category": "public.app-category.productivity",
+      "artifactName": "RecallX-${version}-macOS-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "assets/recallx-icon.png",
+      "target": ["AppImage", "deb"],
+      "category": "Utility",
+      "artifactName": "RecallX-${version}-Linux-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,

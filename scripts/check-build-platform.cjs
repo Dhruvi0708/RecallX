@@ -1,0 +1,33 @@
+const { spawnSync } = require('node:child_process')
+const fs = require('node:fs')
+const path = require('node:path')
+
+const targets = { win32: 'win32', linux: 'linux', mac: 'darwin' }
+const target = process.argv[2]
+if (!targets[target]) {
+  console.error('Choose a supported package target: win32, linux, or mac.')
+  process.exit(2)
+}
+if (process.platform !== targets[target]) {
+  const label = { win32: 'Windows', linux: 'Linux', mac: 'macOS' }[target]
+  console.error(`Build the ${label} release on a native ${label} machine so its bundled Python service matches the target system.`)
+  process.exit(1)
+}
+if ((target === 'win32' || target === 'linux') && process.arch !== 'x64') {
+  console.error(`The ${target === 'win32' ? 'Windows' : 'Linux'} package currently targets x64; this machine is ${process.arch}.`)
+  process.exit(1)
+}
+
+const python = process.env.RECALLX_PYTHON || path.resolve(
+  'backend', '.venv', process.platform === 'win32' ? 'Scripts' : 'bin',
+  process.platform === 'win32' ? 'python.exe' : 'python',
+)
+if (fs.existsSync(python)) {
+  const result = spawnSync(python, ['-c', 'import platform; print(platform.machine())'], { encoding: 'utf8' })
+  const machine = result.stdout.trim().toLowerCase()
+  const pythonArch = ['amd64', 'x86_64', 'x64'].includes(machine) ? 'x64' : ['arm64', 'aarch64'].includes(machine) ? 'arm64' : machine
+  if (result.status === 0 && pythonArch !== process.arch) {
+    console.error(`Node.js is ${process.arch}, but the Python environment is ${pythonArch}. Recreate backend/.venv with matching native runtimes.`)
+    process.exit(1)
+  }
+}
