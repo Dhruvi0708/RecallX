@@ -113,20 +113,21 @@ function SearchResults({ results, loading, query, onPreview, previewingFileId }:
     <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</p></div><span className="file-count-pill">On this device</span></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{result.snippet}</blockquote></div>
       {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
   </section>
 }
 
-function ScreenshotPreview({ result, imageUrl, query, onClose }: { result: RecallXSearchResult; imageUrl: string; query: string; onClose: () => void }) {
+function ScreenshotPreview({ result, imageUrl, query, onClose, similarResults, similarLoading, similarSearched, similarError, onFindSimilar, onOpenSimilar }: { result: RecallXSearchResult; imageUrl: string; query: string; onClose: () => void; similarResults: RecallXSearchResult[]; similarLoading: boolean; similarSearched: boolean; similarError: string; onFindSimilar: () => void; onOpenSimilar: (result: RecallXSearchResult) => void }) {
   const words = query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || []
   const confidentLines = result.ocr_lines.filter(line => line.confidence >= 0.5 && (!words.length || words.some(word => line.text.toLocaleLowerCase().includes(word))))
   return <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section className="preview-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
       <header className="preview-header"><div><p className="section-kicker">SCREENSHOT MEMORY</p><h2 id="preview-title">{result.name}</h2><p>{result.folder_name} · {result.relative_path}</p></div><button onClick={onClose} aria-label="Close image preview"><X size={19} /></button></header>
       <div className="preview-stage"><div className="preview-image-wrap"><img src={imageUrl} alt={`Preview of ${result.name}`} />{confidentLines.map((line, index) => <span key={`${line.text}-${index}`} className="ocr-highlight-box" style={{ left: `${line.box[0] * 100}%`, top: `${line.box[1] * 100}%`, width: `${line.box[2] * 100}%`, height: `${line.box[3] * 100}%` }} title={`${line.text} · ${Math.round(line.confidence * 100)}% confidence`} />)}</div></div>
+      <section className="visual-similar-panel"><div className="visual-similar-heading"><div><p className="section-kicker">VISUAL MEMORY</p><h3>Images that look like this</h3></div><button className="collection-open" onClick={onFindSimilar} disabled={similarLoading}><FileImage size={14} />{similarLoading ? 'Comparing…' : similarSearched ? 'Search again' : 'Find similar'}</button></div>{similarError && <p className="visual-search-error">{similarError}</p>}{similarResults.length > 0 ? <div className="visual-match-list">{similarResults.map(match => <button className="visual-match-card" key={match.file_id} onClick={() => onOpenSimilar(match)}><FileImage size={16} /><span><strong>{match.name}</strong><small>{match.folder_name} · {match.relative_path}</small></span><b>{Math.round((match.score || 0) * 100)}% similar</b></button>)}</div> : similarSearched && !similarLoading && !similarError ? <p className="visual-search-empty">No close matches. Re-scan image folders to add them to visual search.</p> : <p className="visual-search-hint">RecallX compares broad image layout and contrast locally. Your images stay on this device.</p>}</section>
       <footer className="preview-footer"><span><strong>{result.ocr_lines.length}</strong> recognized text {result.ocr_lines.length === 1 ? 'line' : 'lines'}{confidentLines.length > 0 && words.length > 0 ? ' · matching regions highlighted' : ''}</span><span>{result.ocr_lines.length ? `${Math.round(result.ocr_lines.reduce((sum, line) => sum + line.confidence, 0) / result.ocr_lines.length * 100)}% average confidence` : 'No text found in this image'}</span></footer>
     </section>
   </div>
@@ -159,6 +160,10 @@ function App() {
   const [answer, setAnswer] = useState<RecallXAnswer | null>(null)
   const [answerLoading, setAnswerLoading] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
+  const [similarResults, setSimilarResults] = useState<RecallXSearchResult[]>([])
+  const [similarLoading, setSimilarLoading] = useState(false)
+  const [similarSearched, setSimilarSearched] = useState(false)
+  const [similarError, setSimilarError] = useState('')
   const [previewingFileId, setPreviewingFileId] = useState(0)
   const [searchLoading, setSearchLoading] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -427,9 +432,25 @@ function App() {
   async function openImagePreview(result: RecallXSearchResult) {
     if (!window.recallx) return
     setPreviewingFileId(result.file_id)
-    try { setImagePreview({ result, url: await window.recallx.getFilePreview(result.file_id) }) }
+    try {
+      const url = await window.recallx.getFilePreview(result.file_id)
+      setSimilarResults([])
+      setSimilarSearched(false)
+      setSimilarError('')
+      setImagePreview({ result, url })
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The image preview could not be opened.') }
     finally { setPreviewingFileId(0) }
+  }
+
+  async function findSimilarImages() {
+    if (!window.recallx || !imagePreview) return
+    setSimilarLoading(true)
+    setSimilarError('')
+    setSimilarSearched(true)
+    try { setSimilarResults(await window.recallx.findSimilarImages(imagePreview.result.file_id)) }
+    catch (reason) { setSimilarError(reason instanceof Error ? reason.message : 'Visual matches could not be found.') }
+    finally { setSimilarLoading(false) }
   }
 
   async function stopScan() {
@@ -520,7 +541,7 @@ function App() {
         <footer className="page-footer"><span>RecallX keeps your digital memory close and private.</span><span>Local-first · Open source</span></footer>
       </div>
     </main>
-    {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} />}
+    {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} similarResults={similarResults} similarLoading={similarLoading} similarSearched={similarSearched} similarError={similarError} onFindSimilar={() => void findSimilarImages()} onOpenSimilar={result => void openImagePreview(result)} />}
   </div>
 }
 

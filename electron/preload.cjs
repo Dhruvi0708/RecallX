@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('recallx', {
   startSemanticIndex: () => ipcRenderer.invoke('recallx:start-semantic-index'),
   getSemanticIndexJob: jobId => ipcRenderer.invoke('recallx:semantic-index-job', jobId),
   getFilePreview: fileId => ipcRenderer.invoke('recallx:file-preview', fileId),
+  findSimilarImages: (fileId, folderId) => ipcRenderer.invoke('recallx:find-similar-images', fileId, folderId),
   startScan: folderId => ipcRenderer.invoke('recallx:start-scan', folderId),
   getScan: scanId => ipcRenderer.invoke('recallx:get-scan', scanId),
   cancelScan: scanId => ipcRenderer.invoke('recallx:cancel-scan', scanId),

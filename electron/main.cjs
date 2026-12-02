@@ -156,6 +156,14 @@ ipcMain.handle('recallx:file-preview', async (event, fileId) => {
   return `data:${type};base64,${bytes.toString('base64')}`
 })
 
+ipcMain.handle('recallx:find-similar-images', async (event, fileId, folderId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid visual search request.')
+  const params = new URLSearchParams()
+  if (typeof folderId === 'string' && /^[\da-f]{32}$/i.test(folderId)) params.set('folder_id', folderId)
+  return callLocalApi(`/api/visual/similar/${fileId}?${params.toString()}`)
+})
+
 ipcMain.handle('recallx:select-folder', async event => {
   assertTrustedSender(event)
   const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })

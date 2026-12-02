@@ -42,7 +42,8 @@ interface RecallXSearchResult extends RecallXScanFile {
   snippet: string
   ocr_lines: Array<{ text: string; confidence: number; box: [number, number, number, number]; page_number?: number }>
   score?: number
-  match_type?: 'keyword' | 'meaning' | 'both'
+  match_type?: 'keyword' | 'meaning' | 'both' | 'visual'
+  visual_distance?: number
 }
 
 interface RecallXSearchFilters {
@@ -123,6 +124,7 @@ interface RecallXDesktopBridge {
   getAnswerStatus: () => Promise<RecallXAnswerStatus>
   answerQuestion: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXAnswer>
   getFilePreview: (fileId: number) => Promise<string>
+  findSimilarImages: (fileId: number, folderId?: string) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>
   cancelScan: (scanId: string) => Promise<RecallXScan>

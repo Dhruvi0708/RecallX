@@ -157,6 +157,13 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE INDEX smart_collections_created ON smart_collections(created_at DESC);
                 INSERT INTO schema_migrations(version, applied_at) VALUES (4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 5:
+            connection.executescript("""
+                ALTER TABLE files ADD COLUMN image_hash TEXT;
+                ALTER TABLE scan_staging ADD COLUMN image_hash TEXT;
+                CREATE INDEX files_image_hash ON files(image_hash) WHERE image_hash IS NOT NULL;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -217,14 +224,15 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
             scan_id, folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
             str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]), str(item.get("text_content", "")),
             json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")),
+            item.get("image_hash"),
         )
         for item in files
     ]
     with _connect() as connection:
         connection.executemany(
             "INSERT OR REPLACE INTO scan_staging "
-            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
 
@@ -235,8 +243,8 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json) "
-            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash) "
+            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash "
             "FROM scan_staging WHERE scan_id=?",
             (now, scan_id),
         )
@@ -432,6 +440,37 @@ def delete_smart_collection(collection_id: str) -> bool:
     with _connect() as connection:
         cursor = connection.execute("DELETE FROM smart_collections WHERE id=?", (collection_id,))
     return cursor.rowcount > 0
+
+
+def get_image_hash(file_id: int) -> str | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT image_hash FROM files WHERE id=? AND category='Image'", (file_id,)).fetchone()
+    return str(row["image_hash"]) if row and row["image_hash"] else None
+
+
+def set_image_hash(file_id: int, image_hash: str) -> None:
+    with _connect() as connection:
+        connection.execute("UPDATE files SET image_hash=? WHERE id=? AND category='Image'", (image_hash, file_id))
+
+
+def list_visual_candidates(exclude_file_id: int, folder_id: str | None = None) -> list[dict[str, object]]:
+    query = (
+        "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+        "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.image_hash "
+        "FROM files f JOIN folders ON folders.id=f.folder_id "
+        "WHERE f.category='Image' AND f.id<>?"
+    )
+    params: list[object] = [exclude_file_id]
+    if folder_id:
+        query += " AND f.folder_id=?"
+        params.append(folder_id)
+    query += " ORDER BY f.modified_at DESC, f.name COLLATE NOCASE"
+    with _connect() as connection:
+        rows = connection.execute(query, params).fetchall()
+    return [{"file_id": row["id"], "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+             "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+             "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+             "ocr_lines": json.loads(row["ocr_lines_json"]), "image_hash": row["image_hash"]} for row in rows]
 
 
 def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:

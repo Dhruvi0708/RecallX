@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from recallx_api.text_extraction import extract_content
+from recallx_api.visual_search import perceptual_hash
 
 SUPPORTED_TYPES = {
     ".pdf": "Document", ".doc": "Document", ".docx": "Document", ".txt": "Document",
@@ -94,10 +95,15 @@ def scan_folder(
                         text_content, ocr_lines, extraction_error = "", [], True
                     metadata["text_content"] = text_content
                     metadata["ocr_lines"] = ocr_lines
+                    if category == "Image":
+                        try:
+                            metadata["image_hash"] = perceptual_hash(Path(entry.path))
+                        except Exception:
+                            metadata["image_hash"] = None
                     if extraction_error:
                         errors_count += 1
                     batch.append(metadata)
-                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines"}})
+                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash"}})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
                     if len(batch) >= 100:

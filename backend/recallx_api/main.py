@@ -17,11 +17,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
+from recallx_api.visual_search import hash_distance, perceptual_hash
 from recallx_api.embeddings import MODEL_NAME, _engine, chunk_text, embed_passages, embed_query
 from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
-    save_semantic_chunks, search_files, semantic_files_to_index, timeline_files,
+    get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files,
 )
 
@@ -463,6 +464,41 @@ def answer_from_library(request: AnswerRequest) -> dict[str, object]:
     if not answer:
         raise HTTPException(status_code=502, detail="The local model returned an empty answer. Try again.")
     return {"answer": answer, "sources": sources, "model_name": _LOCAL_MODEL}
+
+
+@app.get("/api/visual/similar/{file_id}", tags=["visual search"])
+def find_similar_images(file_id: int, folder_id: str | None = None) -> list[dict[str, object]]:
+    """Find visually similar images using local perceptual hashes."""
+    try:
+        indexed = get_indexed_file_path(file_id)
+        if indexed is None:
+            raise HTTPException(status_code=404, detail="That image is no longer in the local index.")
+        target_path, extension = indexed
+        if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
+            raise HTTPException(status_code=415, detail="Visual similarity is available for indexed images only.")
+        target_hash = get_image_hash(file_id)
+        if not target_hash:
+            target_hash = perceptual_hash(target_path)
+            if not target_hash:
+                raise HTTPException(status_code=422, detail="RecallX could not read this image for visual comparison.")
+            set_image_hash(file_id, target_hash)
+        matches: list[dict[str, object]] = []
+        for candidate in list_visual_candidates(file_id, folder_id):
+            candidate_hash = candidate["image_hash"]
+            if not candidate_hash:
+                continue
+            distance = hash_distance(target_hash, str(candidate_hash))
+            if distance > 24:
+                continue
+            candidate.pop("image_hash", None)
+            candidate["visual_distance"] = distance
+            candidate["score"] = round(1 - distance / 64, 4)
+            candidate["snippet"] = f"Similar visual appearance · {distance} of 64 image features differ"
+            candidate["match_type"] = "visual"
+            matches.append(candidate)
+        return sorted(matches, key=lambda item: (int(item["visual_distance"]), str(item["name"]).casefold()))[:24]
+    except (OSError, ValueError, RuntimeError) as error:
+        raise HTTPException(status_code=404, detail="The indexed image could not be opened.") from error
 
 
 @app.get("/api/files/{file_id}/preview", tags=["library"])
