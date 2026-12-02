@@ -1,6 +1,10 @@
 node_modules/
 dist/
 dist-electron/
+release/
+backend/build/
+backend/dist/
+backend/*.spec
 .venv/
 __pycache__/
 .pytest_cache/

@@ -2,18 +2,62 @@ const { app, BrowserWindow, dialog, ipcMain } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { randomUUID } = require('node:crypto')
+const { spawn } = require('node:child_process')
+const { randomBytes, randomUUID } = require('node:crypto')
 
 const apiUrl = 'http://127.0.0.1:8765'
 const dataRoot = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share')
 const apiTokenPath = path.join(dataRoot, 'RecallX', 'local-api.token')
 let apiToken = ''
-try { apiToken = fs.readFileSync(apiTokenPath, 'utf8').trim() } catch {}
+let apiProcess = null
 const selectedFolders = new Map()
 
 function apiHeaders(extra = {}) {
+  if (!apiToken) {
+    try { apiToken = fs.readFileSync(apiTokenPath, 'utf8').trim() } catch {}
+  }
   if (!apiToken) throw new Error('RecallX could not read its local service token. Restart the app to reconnect securely.')
   return { ...extra, Authorization: `Bearer ${apiToken}` }
+}
+
+function removeApiToken(token) {
+  try {
+    if (fs.readFileSync(apiTokenPath, 'utf8') === token) fs.unlinkSync(apiTokenPath)
+  } catch {}
+}
+
+async function startBundledApi() {
+  const token = randomBytes(32).toString('hex')
+  fs.mkdirSync(path.dirname(apiTokenPath), { recursive: true })
+  fs.writeFileSync(apiTokenPath, token, { encoding: 'utf8', mode: 0o600 })
+  apiToken = token
+  const executable = path.join(process.resourcesPath, 'recallx-api', 'recallx-api.exe')
+  if (!fs.existsSync(executable)) {
+    removeApiToken(token)
+    throw new Error('The bundled RecallX local service is missing. Reinstall the app and try again.')
+  }
+  let processError = null
+  apiProcess = spawn(executable, [], {
+    cwd: path.dirname(executable),
+    env: { ...process.env, RECALLX_API_TOKEN: token },
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  apiProcess.once('error', error => { processError = error })
+  apiProcess.once('exit', () => removeApiToken(token))
+
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (processError) throw new Error(`RecallX could not start its local service: ${processError.message}`)
+    if (apiProcess.exitCode !== null) throw new Error('RecallX’s local service stopped before it was ready. Restart the app and try again.')
+    try {
+      const response = await fetch(`${apiUrl}/api/health`, { headers: apiHeaders() })
+      if (response.ok) return
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  apiProcess.kill()
+  removeApiToken(token)
+  throw new Error('RecallX’s local service did not start in time. Restart the app and try again.')
 }
 
 function assertTrustedSender(event) {
@@ -237,11 +281,23 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
-  createWindow()
+app.whenReady().then(async () => {
+  try {
+    if (app.isPackaged) await startBundledApi()
+    createWindow()
+  } catch (error) {
+    dialog.showErrorBox('RecallX could not start', error instanceof Error ? error.message : 'The local service could not start.')
+    app.quit()
+    return
+  }
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
+})
+
+app.on('before-quit', () => {
+  if (apiProcess && apiProcess.exitCode === null) apiProcess.kill()
+  if (apiToken) removeApiToken(apiToken)
 })
 
 app.on('window-all-closed', () => {

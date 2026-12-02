@@ -59,6 +59,14 @@ npm run electron:dev
 
 For the built desktop preview, run `npm run electron:preview`. `npm run dev` starts the visual browser preview; native folder selection and local indexing require Electron.
 
+To build the Windows x64 installer from a Windows development machine, run:
+
+```powershell
+npm run package:win
+```
+
+The installer is written to `release/RecallX-0.1.0-Windows-x64.exe`. It bundles the Electron desktop app and the Python API with its OCR, PDF, and semantic-search dependencies, so end users do not need Node.js or Python. Semantic model weights are downloaded locally the first time meaning search is enabled; local AI answers remain optional and require Ollama.
+
 The SQLite database is stored at `%LOCALAPPDATA%\RecallX\recallx.sqlite3` on Windows. It is local application data and is not part of the repository.
 The index contains extracted document text, OCR line coordinates/confidence, and semantic vectors; it is not separately encrypted yet and access follows the current Windows account's file permissions. OCR uses RapidOCR with ONNX Runtime; semantic embeddings use FastEmbed on the local CPU. OCR boxes and confidence values are saved locally for screenshot preview overlays. The optional semantic model is cached in the RecallX application-data folder; after the first model download, semantic and hybrid search work offline.
 
