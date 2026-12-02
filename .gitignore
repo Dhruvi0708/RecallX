@@ -6,5 +6,22 @@ __pycache__/
 .pytest_cache/
 *.py[cod]
 .env
+.env.local
+.env.*.local
 *.sqlite*
 *.db
+
+# InsForge & AI agent skills
+.insforge
+.agent
+.agents
+.augment
+.claude
+.cline
+.github/copilot*
+.kilocode
+.qoder
+.qwen
+.roo
+.trae
+.windsurf
