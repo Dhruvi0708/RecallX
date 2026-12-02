@@ -93,6 +93,18 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
   </section>
 }
 
+function AnswerPanel({ answer, loading, query }: { answer: RecallXAnswer | null; loading: boolean; query: string }) {
+  if (!loading && !answer) return null
+  return <section className="answer-panel" aria-live="polite">
+    <div className="answer-heading"><span className="answer-sparkle"><Sparkles size={18} /></span><div><p className="section-kicker">PRIVATE AI ANSWER</p><h2>{loading ? 'Looking through your files…' : 'Here’s what I found'}</h2></div><span className="answer-local-pill"><LockKeyhole size={13} /> LOCAL MODEL</span></div>
+    {loading ? <div className="answer-loading"><span className="progress-track"><span className="progress-fill" /></span><span>Reading the best passages for “{query}”</span></div> : answer && <>
+      <p className="answer-text">{answer.answer}</p>
+      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><strong>{source.name}</strong><small>{source.folder_name} · {source.relative_path}</small><blockquote>{source.snippet}</blockquote></div></article>)}</div></div>}
+      <p className="answer-footnote">Generated on this device with {answer.model_name}. Your passages were not sent to a cloud AI service.</p>
+    </>}
+  </section>
+}
+
 function SearchResults({ results, loading, query, onPreview, previewingFileId }: { results: RecallXSearchResult[]; loading: boolean; query: string; onPreview: (result: RecallXSearchResult) => void; previewingFileId: number }) {
   if (!query.trim()) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
@@ -139,10 +151,13 @@ function App() {
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
   const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
-  const [searchMode, setSearchMode] = useState<'keyword' | 'semantic' | 'hybrid'>('hybrid')
+  const [searchMode, setSearchMode] = useState<'keyword' | 'semantic' | 'hybrid'>('keyword')
   const [semanticStatus, setSemanticStatus] = useState<RecallXSemanticStatus>({ model_name: 'BAAI/bge-small-en-v1.5', status: 'disabled', indexed_files: 0, total_files: 0, passage_count: 0, error: null })
   const [semanticJobId, setSemanticJobId] = useState('')
   const [semanticBusy, setSemanticBusy] = useState(false)
+  const [answerStatus, setAnswerStatus] = useState<RecallXAnswerStatus>({ status: 'ollama_missing', model_name: 'qwen2.5:1.5b-instruct', ollama_running: false, model_installed: false })
+  const [answer, setAnswer] = useState<RecallXAnswer | null>(null)
+  const [answerLoading, setAnswerLoading] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
   const [previewingFileId, setPreviewingFileId] = useState(0)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -161,10 +176,11 @@ function App() {
         setServiceOnline(value)
         if (!value) return
         try {
-          const [saved, semantic] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus()])
+          const [saved, semantic, localAnswer] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus()])
           if (alive) {
             setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
             setSemanticStatus(semantic)
+            setAnswerStatus(localAnswer)
           }
         } catch {
           if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
@@ -267,6 +283,7 @@ function App() {
     setPage('search')
     setError('')
     setSearchSubmittedQuery(query)
+    setAnswer(null)
     if (!query) {
       setSearchResults([])
       return
@@ -294,8 +311,33 @@ function App() {
   async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' | 'hybrid' = searchMode) {
     if (!window.recallx) throw new Error('Search is available in the RecallX desktop app.')
     if (mode === 'semantic') return window.recallx.semanticSearch(query, filters)
-    if (mode === 'hybrid') return window.recallx.hybridSearch(query, filters)
+    if (mode === 'hybrid' && semanticStatus.status === 'ready') return window.recallx.hybridSearch(query, filters)
     return window.recallx.searchFiles(query, filters)
+  }
+
+  async function askLocalModel() {
+    const query = (searchQuery.trim() || searchSubmittedQuery.trim())
+    if (!query || !window.recallx) return
+    setPage('search')
+    setError('')
+    setSearchQuery(query)
+    setSearchSubmittedQuery(query)
+    setAnswer(null)
+    setAnswerLoading(true)
+    setSearchLoading(true)
+    try {
+      const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, searchFilters), runSearch(query, searchFilters, searchMode)])
+      setAnswer(nextAnswer)
+      setSearchResults(nextResults)
+    }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The local model could not answer this question.') }
+    finally { setAnswerLoading(false); setSearchLoading(false) }
+  }
+
+  async function refreshAnswerStatus() {
+    if (!window.recallx) return
+    try { setAnswerStatus(await window.recallx.getAnswerStatus()) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not check local AI setup.') }
   }
 
   async function updateSearchMode(mode: 'keyword' | 'semantic' | 'hybrid') {
@@ -372,7 +414,8 @@ function App() {
           <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
-          <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button></form>
+          <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]); setAnswer(null) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+          <section className={`local-ai-card local-ai-${answerStatus.status}`} aria-live="polite"><span className="local-ai-icon"><BrainCircuit size={18} /></span><div className="local-ai-copy"><strong>{answerStatus.status === 'ready' ? 'Private AI answers are ready' : answerStatus.status === 'model_missing' ? 'Download your local answer model' : 'Set up private AI answers'}</strong><p>{answerStatus.status === 'ready' ? `Using ${answerStatus.model_name}. Questions and file passages stay on this computer.` : answerStatus.status === 'model_missing' ? `Ollama is running. Pull the ${answerStatus.model_name} model below to enable answers.` : 'Install Ollama and a small local model. RecallX sends no document text to a cloud AI service.'}</p>{answerStatus.status !== 'ready' && <code>ollama pull {answerStatus.model_name}</code>}</div>{answerStatus.status === 'ready' ? <span className="local-ai-ready"><Check size={14} /> Ready</span> : <div className="local-ai-actions"><a className="ollama-download-link" href="https://ollama.com/download/windows" target="_blank" rel="noreferrer">Get Ollama</a><button className="semantic-action" type="button" onClick={() => void refreshAnswerStatus()}>Check again</button></div>}</section>
           <div className="search-mode-row"><span className="mode-label">SEARCH MODE</span><div className="search-mode-switch" role="group" aria-label="Search mode"><button type="button" className={searchMode === 'hybrid' ? 'selected' : ''} aria-pressed={searchMode === 'hybrid'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Combine exact matches with meaning matches' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('hybrid')}><Sparkles size={14} />Hybrid</button><button type="button" className={searchMode === 'keyword' ? 'selected' : ''} aria-pressed={searchMode === 'keyword'} onClick={() => void updateSearchMode('keyword')}>Keywords</button><button type="button" className={searchMode === 'semantic' ? 'selected' : ''} aria-pressed={searchMode === 'semantic'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Find passages by meaning' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('semantic')}><BrainCircuit size={15} />Meaning</button></div><span className="mode-note">{searchMode === 'hybrid' ? 'Best of both: exact words and related ideas.' : searchMode === 'semantic' ? 'Find related ideas, even when the words differ.' : 'Exact words, phrases, and prefixes.'}</span></div>
           <section className={`semantic-card semantic-${semanticStatus.status}`} aria-live="polite">
             <span className="semantic-icon"><BrainCircuit size={18} /></span><div className="semantic-copy"><strong>{semanticStatus.status === 'ready' ? 'Meaning search is ready' : semanticStatus.status === 'indexing' ? 'Building your local meaning index' : semanticStatus.status === 'failed' ? 'Meaning search needs attention' : semanticStatus.status === 'needs_refresh' ? 'Refresh your meaning index' : 'Search by meaning, privately'}</strong><p>{semanticStatus.status === 'ready' ? `${semanticStatus.indexed_files.toLocaleString()} files · ${semanticStatus.passage_count.toLocaleString()} passages · works offline on this device.` : semanticStatus.status === 'indexing' ? semanticStatus.indexed_files ? `Preparing ${semanticStatus.indexed_files.toLocaleString()} of ${semanticStatus.total_files.toLocaleString()} files.` : 'Preparing the local model. The first download can take a few minutes.' : semanticStatus.status === 'failed' ? semanticStatus.error || 'The model could not be prepared. You can retry when ready.' : semanticStatus.status === 'needs_refresh' ? 'New or changed files were found. Refresh to include them in meaning search.' : semanticStatus.total_files ? 'The model downloads once. Your document contents stay on this device as RecallX builds a meaning index.' : 'Add and scan a folder first. Meaning search uses the text already indexed on this device.'}</p>
@@ -387,6 +430,7 @@ function App() {
               <label><span>Sort by</span><select value={searchFilters.sort || 'relevance'} onChange={event => void updateSearchFilters({ ...searchFilters, sort: event.target.value as RecallXSearchFilters['sort'] })}><option value="relevance">Best match</option><option value="recent">Recently modified</option><option value="name">Name, A to Z</option></select></label>
             </div>
           </section>}
+          <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} />
         </> : <>

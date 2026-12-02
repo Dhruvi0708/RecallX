@@ -69,6 +69,26 @@ ipcMain.handle('recallx:hybrid-search', async (event, query, filters = {}) => {
   return callLocalApi(`/api/hybrid/search?${params.toString()}`)
 })
 
+ipcMain.handle('recallx:answer-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/answers/status')
+})
+
+ipcMain.handle('recallx:answer-question', async (event, query, filters = {}) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.trim().length < 1 || query.length > 300) throw new Error('Ask a question up to 300 characters long.')
+  const body = { query: query.trim() }
+  if (filters && typeof filters === 'object') {
+    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
+    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) body.category = filters.category
+  }
+  return callLocalApi('/api/answers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+})
+
 ipcMain.handle('recallx:semantic-status', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/semantic/status')

@@ -65,6 +65,29 @@ interface RecallXSemanticIndexJob extends Omit<RecallXSemanticStatus, 'model_nam
   status: 'queued' | 'indexing' | 'complete' | 'failed'
 }
 
+interface RecallXAnswerStatus {
+  status: 'ready' | 'ollama_missing' | 'model_missing'
+  model_name: string
+  ollama_running: boolean
+  model_installed: boolean
+}
+
+interface RecallXAnswerSource {
+  citation: number
+  file_id: number
+  name: string
+  folder_name: string
+  relative_path: string
+  snippet: string
+  match_type: string
+}
+
+interface RecallXAnswer {
+  answer: string
+  sources: RecallXAnswerSource[]
+  model_name: string
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
@@ -75,6 +98,8 @@ interface RecallXDesktopBridge {
   getSemanticStatus: () => Promise<RecallXSemanticStatus>
   startSemanticIndex: () => Promise<{ job_id: string }>
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
+  getAnswerStatus: () => Promise<RecallXAnswerStatus>
+  answerQuestion: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXAnswer>
   getFilePreview: (fileId: number) => Promise<string>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>

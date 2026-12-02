@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('recallx', {
   searchFiles: (query, filters) => ipcRenderer.invoke('recallx:search-files', query, filters),
   semanticSearch: (query, filters) => ipcRenderer.invoke('recallx:semantic-search', query, filters),
   hybridSearch: (query, filters) => ipcRenderer.invoke('recallx:hybrid-search', query, filters),
+  getAnswerStatus: () => ipcRenderer.invoke('recallx:answer-status'),
+  answerQuestion: (query, filters) => ipcRenderer.invoke('recallx:answer-question', query, filters),
   getSemanticStatus: () => ipcRenderer.invoke('recallx:semantic-status'),
   startSemanticIndex: () => ipcRenderer.invoke('recallx:start-semantic-index'),
   getSemanticIndexJob: jobId => ipcRenderer.invoke('recallx:semantic-index-job', jobId),
