@@ -130,3 +130,38 @@ def scan_folder(
         "file_types": file_types,
         "files": previews,
     }
+
+
+def index_file(root: Path, path: Path) -> dict[str, object] | None:
+    """Extract one supported file for incremental watcher updates."""
+    try:
+        resolved_root = root.resolve(strict=True)
+        resolved_path = path.resolve(strict=True)
+        if not resolved_path.is_relative_to(resolved_root) or not resolved_path.is_file():
+            return None
+        if any(part.casefold() in SKIPPED_DIRECTORIES for part in resolved_path.relative_to(resolved_root).parts[:-1]):
+            return None
+        extension = resolved_path.suffix.casefold()
+        category = SUPPORTED_TYPES.get(extension)
+        if category is None:
+            return None
+        details = resolved_path.stat()
+        try:
+            text_content, ocr_lines = extract_content(resolved_path)
+        except Exception:
+            text_content, ocr_lines = "", []
+        item: dict[str, object] = {
+            "name": resolved_path.name,
+            "relative_path": str(resolved_path.relative_to(resolved_root)),
+            "extension": extension.lstrip(".").upper(),
+            "category": category,
+            "size_bytes": details.st_size,
+            "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
+            "text_content": text_content,
+            "ocr_lines": ocr_lines,
+        }
+        if category == "Image":
+            item["image_hash"] = perceptual_hash(resolved_path)
+        return item
+    except (OSError, RuntimeError, ValueError):
+        return None

@@ -7,7 +7,7 @@ import {
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections'
-type FolderItem = RecallXFolder & { scan?: RecallXScan }
+type FolderItem = RecallXFolder & { scan?: RecallXScan; watching?: boolean }
 
 const fileGroups = [
   { title: 'Documents', formats: 'PDF, DOC/DOCX, TXT, RTF', icon: FileText, tint: 'sand' },
@@ -190,7 +190,7 @@ function App() {
         try {
           const [saved, semantic, localAnswer, savedCollections] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections()])
           if (alive) {
-            setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
+            setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching })))
             setSemanticStatus(semantic)
             setAnswerStatus(localAnswer)
             setCollections(savedCollections)
@@ -214,7 +214,10 @@ function App() {
         setScan(next)
         setFolders(current => current.map(folder => folder.folderId === activeFolderId ? { ...folder, scan: next } : folder))
         if (['complete', 'cancelled', 'error'].includes(next.status)) {
-          if (next.status === 'complete') void window.recallx!.getSemanticStatus().then(setSemanticStatus).catch(() => {})
+          if (next.status === 'complete') {
+            void window.recallx!.getSemanticStatus().then(setSemanticStatus).catch(() => {})
+            void window.recallx!.listFolders().then(saved => setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching })))).catch(() => {})
+          }
           setScanId('')
         } else {
           timer = window.setTimeout(poll, 600)
@@ -532,7 +535,7 @@ function App() {
           <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!folders.length ? <section className="empty-library"><div className="empty-library-icon"><Folder size={28} /></div><h2>Your library is ready when you are</h2><p>Choose a folder to see its file names, types, sizes, and dates here.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} /> Choose your first folder<ArrowRight size={16} /></button></section> : <>
-            <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className="folder-row-status">{folder.scan?.status === 'complete' ? <><Check size={15} /> Scanned</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
+            <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className={`folder-row-status ${folder.watching ? 'folder-watching' : ''}`}>{folder.watching ? <><Check size={15} /> Watching</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
             {scan && <ScanCard scan={scan} onCancel={() => void stopScan()} />}
             {scan?.status === 'complete' && <ScanResults scan={scan} query={fileQuery} onQuery={setFileQuery} />}
           {scan && ['queued', 'scanning', 'cancelling'].includes(scan.status) && <section className="scan-explainer"><LockKeyhole size={16} /><span>RecallX extracts document text on this computer and never uploads your files.</span></section>}

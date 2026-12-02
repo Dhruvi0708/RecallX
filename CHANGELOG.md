@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added automatic incremental indexing for selected folders, including create, modify, delete, rename, and move events. A debounced SQLite queue survives restarts, retries failed events up to five times, and exposes local watcher health.
 - Added a knowledge timeline for browsing indexed files by last-modified date, with time range, folder, and file type filters.
 - Added locally persisted smart collections that save a search phrase and its folder, category, and sort filters.
 - Added a SQLite migration for saved collections and local API routes for timeline and collection management.

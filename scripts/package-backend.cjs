@@ -29,7 +29,7 @@ const args = [
   '--paths', backend,
   '--collect-all', 'fastembed', '--collect-all', 'rapidocr', '--collect-all', 'onnxruntime',
   '--collect-all', 'uvicorn', '--collect-all', 'fastapi', '--collect-all', 'pymupdf',
-  '--collect-all', 'cv2', '--collect-all', 'numpy', '--collect-all', 'tokenizers',
+  '--collect-all', 'cv2', '--collect-all', 'numpy', '--collect-all', 'tokenizers', '--collect-all', 'watchdog',
   path.join(backend, 'recallx_api', 'launcher.py'),
 ]
 const result = spawnSync(python, args, { cwd: backend, stdio: 'inherit', windowsHide: true })

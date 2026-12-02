@@ -26,6 +26,7 @@ from recallx_api.storage import (
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files,
 )
+from recallx_api.watcher import watcher
 
 app = FastAPI(title="RecallX Local API", version="0.3.0")
 app.add_middleware(
@@ -130,6 +131,7 @@ def _run_scan(scan_id: str) -> None:
             finish_scan(scan_id, job.folder_id, result)
         else:
             end_scan(scan_id, "cancelled", result)
+        watcher.watch(job.folder_id, job.folder_path)
         with _jobs_lock:
             job.status = str(result["status"])
             job.files_seen = int(result["files_seen"])
@@ -147,6 +149,7 @@ def _run_scan(scan_id: str) -> None:
         with _jobs_lock:
             job.status = "error"
             job.error = "The folder could not be indexed. Check file access and available disk space, then try again."
+        watcher.watch(job.folder_id, job.folder_path)
 
 
 def _run_semantic_index(job_id: str) -> None:
@@ -194,6 +197,23 @@ def health_check() -> dict[str, str]:
     return {"status": "ok", "service": "recallx-local-api"}
 
 
+@app.on_event("startup")
+def start_folder_watchers() -> None:
+    """Resume monitoring explicitly selected libraries whenever RecallX starts."""
+    watcher.start()
+
+
+@app.on_event("shutdown")
+def stop_folder_watchers() -> None:
+    watcher.stop()
+
+
+@app.get("/api/indexing/status", tags=["scans"])
+def indexing_status() -> dict[str, object]:
+    """Expose local watcher health without revealing selected folder paths."""
+    return watcher.status()
+
+
 @app.post("/api/scans", status_code=202, tags=["scans"])
 def start_scan(request: StartScanRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
     """Start a local metadata and text scan for a user-selected folder."""
@@ -211,6 +231,7 @@ def start_scan(request: StartScanRequest, background_tasks: BackgroundTasks) -> 
     except (OSError, ValueError, sqlite3.Error) as error:
         raise HTTPException(status_code=500, detail="The local index could not be opened.") from error
     job = ScanJob(scan_id=scan_id, folder_id=folder_id, folder_name=folder_name, folder_path=str(folder))
+    watcher.unwatch(folder_id)
     with _jobs_lock:
         _jobs[scan_id] = job
     background_tasks.add_task(_run_scan, scan_id)
@@ -244,7 +265,10 @@ def cancel_scan(scan_id: str) -> dict[str, object]:
 @app.get("/api/folders", tags=["library"])
 def get_folders() -> list[dict[str, object]]:
     """Return local folder summaries and their latest completed scan."""
-    return list_folders()
+    folders = list_folders()
+    for folder in folders:
+        folder["watching"] = watcher.is_watching(str(folder["folder_id"]))
+    return folders
 
 
 @app.get("/api/search", tags=["search"])

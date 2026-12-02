@@ -32,6 +32,7 @@ interface RecallXSavedFolder {
   folder_id: string
   name: string
   last_scanned_at: string
+  watching: boolean
   scan: RecallXScan
 }
 

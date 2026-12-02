@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-electron/
 release/
+release-auto-index/
 backend/build/
 backend/dist/
 backend/*.spec

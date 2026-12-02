@@ -172,6 +172,27 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE INDEX files_image_hash ON files(image_hash) WHERE image_hash IS NOT NULL;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (5, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 6:
+            connection.executescript("""
+                ALTER TABLE folders ADD COLUMN watch_enabled INTEGER NOT NULL DEFAULT 1;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (6, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 7:
+            connection.executescript("""
+                CREATE TABLE indexing_queue (
+                    id INTEGER PRIMARY KEY,
+                    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                    relative_path TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    is_directory INTEGER NOT NULL DEFAULT 0,
+                    queued_at TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    UNIQUE(folder_id, relative_path)
+                );
+                CREATE INDEX indexing_queue_ready ON indexing_queue(attempts, queued_at);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -303,7 +324,7 @@ def _file_row(row: sqlite3.Row) -> dict[str, object]:
 def list_folders() -> list[dict[str, object]]:
     with _connect() as connection:
         folders = connection.execute(
-            "SELECT f.id, f.name, f.last_scanned_at, s.scan_id, s.status, s.files_seen, s.supported_count, "
+            "SELECT f.id, f.name, f.last_scanned_at, f.watch_enabled, s.scan_id, s.status, s.files_seen, s.supported_count, "
             "s.unsupported_count, s.total_bytes, s.errors_count, s.file_types_json "
             "FROM folders f LEFT JOIN scan_runs s ON s.scan_id=(SELECT scan_id FROM scan_runs WHERE folder_id=f.id ORDER BY started_at DESC LIMIT 1) "
             "ORDER BY COALESCE(f.last_scanned_at, f.created_at) DESC"
@@ -318,6 +339,7 @@ def list_folders() -> list[dict[str, object]]:
             ).fetchall()
             output.append({
                 "folder_id": folder["id"], "name": folder["name"], "last_scanned_at": folder["last_scanned_at"],
+                "watch_enabled": bool(folder["watch_enabled"]),
                 "scan": {
                     "scan_id": folder["scan_id"], "folder_name": folder["name"], "status": "complete",
                     "files_seen": folder["files_seen"], "supported_count": folder["supported_count"],
@@ -327,6 +349,106 @@ def list_folders() -> list[dict[str, object]]:
                 },
             })
     return output
+
+
+def list_watched_folders() -> list[dict[str, str]]:
+    """Return only folders the user explicitly added and left enabled for watching."""
+    with _connect() as connection:
+        rows = connection.execute("SELECT id, path FROM folders WHERE watch_enabled=1 AND last_scanned_at IS NOT NULL").fetchall()
+    return [{"folder_id": str(row["id"]), "path": str(row["path"])} for row in rows]
+
+
+def indexed_file_metadata(folder_id: str) -> dict[str, dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute("SELECT relative_path, size_bytes, modified_at FROM files WHERE folder_id=?", (folder_id,)).fetchall()
+    return {str(row["relative_path"]): {"size_bytes": int(row["size_bytes"]), "modified_at": str(row["modified_at"])} for row in rows}
+
+
+def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
+    """Incrementally replace one file row while preserving FTS and semantic cascade behavior."""
+    now = _utc_now()
+    with _connect() as connection:
+        connection.execute(
+            "DELETE FROM semantic_chunks WHERE file_id=(SELECT id FROM files WHERE folder_id=? AND relative_path=?)",
+            (folder_id, str(item["relative_path"])),
+        )
+        connection.execute(
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(folder_id, relative_path) DO UPDATE SET name=excluded.name, extension=excluded.extension, "
+            "category=excluded.category, size_bytes=excluded.size_bytes, modified_at=excluded.modified_at, "
+            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash",
+            (
+                folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
+                str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]),
+                str(item.get("text_content", "")), now,
+                json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"),
+            ),
+        )
+        connection.execute(
+            "UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1",
+            (now,),
+        )
+
+
+def remove_watched_path(folder_id: str, relative_path: str, recursive: bool = False) -> None:
+    """Remove a deleted or moved path and its semantic chunks from the index."""
+    normalized = relative_path.replace("\\", "/").rstrip("/")
+    with _connect() as connection:
+        if recursive:
+            connection.execute(
+                "DELETE FROM files WHERE folder_id=? AND (replace(relative_path, char(92), '/')=? OR substr(replace(relative_path, char(92), '/'), 1, length(?) + 1)=? || '/')",
+                (folder_id, normalized, normalized, normalized),
+            )
+        else:
+            connection.execute("DELETE FROM files WHERE folder_id=? AND replace(relative_path, char(92), '/')=?", (folder_id, normalized))
+        now = _utc_now()
+        connection.execute(
+            "UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1",
+            (now,),
+        )
+
+
+def enqueue_indexing_event(folder_id: str, relative_path: str, event_type: str, is_directory: bool) -> None:
+    """Persist and coalesce watcher events so pending work survives an app restart."""
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO indexing_queue(folder_id, relative_path, event_type, is_directory, queued_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(folder_id, relative_path) DO UPDATE SET event_type=excluded.event_type, is_directory=excluded.is_directory, queued_at=excluded.queued_at, attempts=0, last_error=NULL",
+            (folder_id, relative_path, event_type, int(is_directory), _utc_now()),
+        )
+
+
+def pending_indexing_events(limit: int = 200) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT id, folder_id, relative_path, event_type, is_directory, queued_at, attempts FROM indexing_queue "
+            "WHERE attempts<5 AND (attempts=0 OR datetime(queued_at, '+' || (attempts * 2) || ' seconds') <= datetime('now')) "
+            "ORDER BY queued_at LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def complete_indexing_event(event_id: int, queued_at: str) -> None:
+    with _connect() as connection:
+        connection.execute("DELETE FROM indexing_queue WHERE id=? AND queued_at=?", (event_id, queued_at))
+
+
+def fail_indexing_event(event_id: int, queued_at: str, message: str) -> None:
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE indexing_queue SET attempts=attempts+1, last_error=? WHERE id=? AND queued_at=?",
+            (message[:240], event_id, queued_at),
+        )
+
+
+def indexing_queue_status() -> dict[str, int]:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT COALESCE(SUM(CASE WHEN attempts<5 THEN 1 ELSE 0 END), 0) AS pending, COALESCE(SUM(CASE WHEN attempts>=5 THEN 1 ELSE 0 END), 0) AS failed FROM indexing_queue"
+        ).fetchone()
+    return {"pending": int(row["pending"]), "failed": int(row["failed"])}
 
 
 def _fts_expression(query: str) -> str:

@@ -5,6 +5,7 @@ RecallX is a local-first desktop app that helps people find information across t
 ## What works now
 
 - Choose folders from the native Electron folder picker. Completed indexes persist across restarts.
+- Keep selected folders up to date with local file-system monitoring. New and changed supported files are indexed incrementally; deleted and moved files are removed from their old paths. The persistent, debounced work queue resumes after an app restart, and indexing failures are retried automatically.
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.
 - OCR screenshots, PNG/JPG/WEBP images, and image-only PDF pages on the local CPU; search recognized text and preview the source image with OCR region overlays and confidence details.
@@ -92,6 +93,7 @@ To enable private AI answers, install Ollama for your operating system from [oll
 ## Local API
 
 - `GET /api/health` reports whether the local service is running.
+- `GET /api/indexing/status` reports active watched folders, queued changes, failed changes, and recent watcher errors without exposing folder paths.
 - `POST /api/scans` starts a local metadata and text scan for the selected folder.
 - `GET /api/scans/{scan_id}` returns scan progress and the first 100 file details.
 - `DELETE /api/scans/{scan_id}` requests cancellation.
