@@ -88,10 +88,32 @@ interface RecallXAnswer {
   model_name: string
 }
 
+interface RecallXSmartCollection {
+  id: string
+  name: string
+  query: string
+  folder_id: string | null
+  folder_name: string | null
+  category: string | null
+  sort: 'relevance' | 'recent' | 'name'
+  created_at: string
+}
+
+interface RecallXTimelineFilters {
+  period: 'week' | 'month' | 'all'
+  folderId?: string
+  category?: string
+  offset?: number
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   listFolders: () => Promise<RecallXSavedFolder[]>
+  getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
+  listCollections: () => Promise<RecallXSmartCollection[]>
+  createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort'] }) => Promise<RecallXSmartCollection>
+  deleteCollection: (collectionId: string) => Promise<unknown>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   semanticSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   hybridSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>

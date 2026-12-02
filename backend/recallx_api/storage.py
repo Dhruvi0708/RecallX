@@ -143,6 +143,20 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 VALUES (1, 'BAAI/bge-small-en-v1.5', 'disabled', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
                 INSERT INTO schema_migrations(version, applied_at) VALUES (3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 4:
+            connection.executescript("""
+                CREATE TABLE smart_collections (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    folder_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+                    category TEXT,
+                    sort TEXT NOT NULL DEFAULT 'relevance',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX smart_collections_created ON smart_collections(created_at DESC);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -350,6 +364,74 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
         }
         for row in rows
     ]
+
+
+def timeline_files(period: str = "all", folder_id: str | None = None, category: str | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, object]]:
+    """Return recently modified indexed files for the local knowledge timeline."""
+    from datetime import timedelta
+
+    if period not in {"week", "month", "all"}:
+        raise ValueError("Unsupported timeline period")
+    conditions: list[str] = []
+    params: list[object] = []
+    if period != "all":
+        days = 7 if period == "week" else 30
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        conditions.append("f.modified_at >= ?")
+        params.append(cutoff)
+    if folder_id:
+        conditions.append("f.folder_id=?")
+        params.append(folder_id)
+    if category:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+            raise ValueError("Unsupported file category")
+        conditions.append("f.category=?")
+        params.append(category)
+    where = " WHERE " + " AND ".join(conditions) if conditions else ""
+    params.extend((max(1, min(limit, 100)), max(0, offset)))
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json FROM files f "
+            "JOIN folders ON folders.id=f.folder_id" + where + " ORDER BY f.modified_at DESC, f.name COLLATE NOCASE LIMIT ? OFFSET ?",
+            params,
+        ).fetchall()
+    return [{
+        "file_id": row["id"], "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+        "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+        "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+        "snippet": row["relative_path"], "ocr_lines": json.loads(row["ocr_lines_json"]),
+    } for row in rows]
+
+
+def list_smart_collections() -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT c.id, c.name, c.query, c.folder_id, f.name AS folder_name, c.category, c.sort, c.created_at "
+            "FROM smart_collections c LEFT JOIN folders f ON f.id=c.folder_id ORDER BY c.created_at DESC"
+        ).fetchall()
+    return [{"id": row["id"], "name": row["name"], "query": row["query"], "folder_id": row["folder_id"],
+             "folder_name": row["folder_name"], "category": row["category"], "sort": row["sort"], "created_at": row["created_at"]}
+            for row in rows]
+
+
+def create_smart_collection(name: str, query: str, folder_id: str | None, category: str | None, sort: str) -> dict[str, object]:
+    collection_id = uuid.uuid4().hex
+    created_at = _utc_now()
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO smart_collections(id, name, query, folder_id, category, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (collection_id, name, query, folder_id, category, sort, created_at),
+        )
+        folder = connection.execute("SELECT name FROM folders WHERE id=?", (folder_id,)).fetchone() if folder_id else None
+    return {"id": collection_id, "name": name, "query": query, "folder_id": folder_id,
+            "folder_name": folder["name"] if folder else None, "category": category, "sort": sort, "created_at": created_at}
+
+
+def delete_smart_collection(collection_id: str) -> bool:
+    with _connect() as connection:
+        cursor = connection.execute("DELETE FROM smart_collections WHERE id=?", (collection_id,))
+    return cursor.rowcount > 0
 
 
 def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:

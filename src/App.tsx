@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  AlertCircle, ArrowRight, BrainCircuit, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
+  AlertCircle, ArrowRight, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
   FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
-  ShieldCheck, Sparkles, Sun, X,
+  ShieldCheck, Sparkles, Sun, Trash2, X,
 } from 'lucide-react'
 
-type Page = 'home' | 'folders' | 'search'
+type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections'
 type FolderItem = RecallXFolder & { scan?: RecallXScan }
 
 const fileGroups = [
@@ -162,6 +162,13 @@ function App() {
   const [previewingFileId, setPreviewingFileId] = useState(0)
   const [searchLoading, setSearchLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [timelineFilters, setTimelineFilters] = useState<RecallXTimelineFilters>({ period: 'all' })
+  const [timelineFiles, setTimelineFiles] = useState<RecallXSearchResult[]>([])
+  const [timelineLoading, setTimelineLoading] = useState(false)
+  const [timelineHasMore, setTimelineHasMore] = useState(false)
+  const [collections, setCollections] = useState<RecallXSmartCollection[]>([])
+  const [showCollectionForm, setShowCollectionForm] = useState(false)
+  const [collectionName, setCollectionName] = useState('')
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
@@ -176,11 +183,12 @@ function App() {
         setServiceOnline(value)
         if (!value) return
         try {
-          const [saved, semantic, localAnswer] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus()])
+          const [saved, semantic, localAnswer, savedCollections] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections()])
           if (alive) {
             setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan })))
             setSemanticStatus(semantic)
             setAnswerStatus(localAnswer)
+            setCollections(savedCollections)
           }
         } catch {
           if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
@@ -243,6 +251,14 @@ function App() {
 
   const selectedFolder = folders.find(folder => folder.folderId === activeFolderId)
   const scanRunning = Boolean(scan && ['queued', 'scanning', 'cancelling'].includes(scan.status))
+  const timelineGroups = useMemo(() => {
+    const groups = new Map<string, RecallXSearchResult[]>()
+    for (const file of timelineFiles) {
+      const label = formatDate(file.modified_at)
+      groups.set(label, [...(groups.get(label) || []), file])
+    }
+    return [...groups.entries()]
+  }, [timelineFiles])
 
   async function chooseFolder() {
     setError('')
@@ -313,6 +329,52 @@ function App() {
     if (mode === 'semantic') return window.recallx.semanticSearch(query, filters)
     if (mode === 'hybrid' && semanticStatus.status === 'ready') return window.recallx.hybridSearch(query, filters)
     return window.recallx.searchFiles(query, filters)
+  }
+
+  async function loadTimeline(filters = timelineFilters, append = false) {
+    if (!window.recallx) return
+    setTimelineLoading(true)
+    setError('')
+    const offset = append ? timelineFiles.length : 0
+    try {
+      const next = await window.recallx.getTimeline({ ...filters, offset })
+      setTimelineFiles(current => append ? [...current, ...next] : next)
+      setTimelineHasMore(next.length === 100)
+    }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The knowledge timeline could not be loaded.') }
+    finally { setTimelineLoading(false) }
+  }
+
+  async function saveSmartCollection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!window.recallx || !searchSubmittedQuery.trim()) return
+    try {
+      const created = await window.recallx.createCollection({ name: collectionName.trim(), query: searchSubmittedQuery, folderId: searchFilters.folderId, category: searchFilters.category, sort: searchFilters.sort })
+      setCollections(current => [created, ...current])
+      setCollectionName('')
+      setShowCollectionForm(false)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'The collection could not be saved.') }
+  }
+
+  async function openSmartCollection(collection: RecallXSmartCollection) {
+    const filters: RecallXSearchFilters = { folderId: collection.folder_id || undefined, category: collection.category || undefined, sort: collection.sort }
+    setSearchFilters(filters)
+    setSearchQuery(collection.query)
+    setSearchSubmittedQuery(collection.query)
+    setAnswer(null)
+    setPage('search')
+    setSearchLoading(true)
+    try { setSearchResults(await runSearch(collection.query, filters)) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'This collection could not be opened.') }
+    finally { setSearchLoading(false) }
+  }
+
+  async function removeSmartCollection(collectionId: string) {
+    if (!window.recallx) return
+    try {
+      await window.recallx.deleteCollection(collectionId)
+      setCollections(current => current.filter(collection => collection.id !== collectionId))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'This collection could not be removed.') }
   }
 
   async function askLocalModel() {
@@ -393,16 +455,18 @@ function App() {
         <button className={page === 'home' ? 'nav-link active' : 'nav-link'} title="Getting started" aria-label="Getting started" onClick={() => setPage('home')}><span className="nav-symbol"><Folder size={17} /></span>Getting started</button>
         <button className={page === 'search' ? 'nav-link active' : 'nav-link'} title="Search your files" aria-label="Search your files" onClick={() => setPage('search')}><span className="nav-symbol"><Search size={17} /></span>Search</button>
         <button className={page === 'folders' ? 'nav-link active' : 'nav-link'} title="My folders" aria-label="My folders" onClick={() => setPage('folders')}><span className="nav-symbol"><HardDrive size={17} /></span>My folders<span className="nav-badge">{folders.length}</span></button>
+        <button className={page === 'timeline' ? 'nav-link active' : 'nav-link'} title="Knowledge timeline" aria-label="Knowledge timeline" onClick={() => { setPage('timeline'); void loadTimeline() }}><span className="nav-symbol"><Clock3 size={17} /></span>Timeline</button>
+        <button className={page === 'collections' ? 'nav-link active' : 'nav-link'} title="Smart collections" aria-label="Smart collections" onClick={() => setPage('collections')}><span className="nav-symbol"><Bookmark size={17} /></span>Collections<span className="nav-badge">{collections.length}</span></button>
       </nav>
       <div className="sidebar-tip"><span className="tip-icon"><LockKeyhole size={16} /></span><strong>Your files stay yours</strong><p>RecallX indexes files on this computer. It never uploads them.</p></div>
       <div className="sidebar-footer"><span className="profile-avatar">V</span><span className="profile-copy"><strong>Personal workspace</strong><small>Local library</small></span><span className="local-indicator" title="Stored on this device" /></div>
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{page === 'home' ? 'Getting started' : page === 'folders' ? 'My folders' : 'Search'}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
+      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 7 · MEMORY SEARCH</span></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 9 · YOUR KNOWLEDGE, ORGANIZED</span></section>
           <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
@@ -430,9 +494,19 @@ function App() {
               <label><span>Sort by</span><select value={searchFilters.sort || 'relevance'} onChange={event => void updateSearchFilters({ ...searchFilters, sort: event.target.value as RecallXSearchFilters['sort'] })}><option value="relevance">Best match</option><option value="recent">Recently modified</option><option value="name">Name, A to Z</option></select></label>
             </div>
           </section>}
+          {searchSubmittedQuery && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
           <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} />
+        </> : page === 'timeline' ? <>
+          <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
+          <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
+          {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          {timelineLoading && !timelineFiles.length ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Loading your timeline…</strong></div> : timelineGroups.length ? <><section className="timeline-groups">{timelineGroups.map(([date, files]) => <div className="timeline-day" key={date}><div className="timeline-date"><span className="timeline-date-dot" /><h2>{date}</h2><span>{files.length} {files.length === 1 ? 'file' : 'files'}</span></div><div className="timeline-file-list">{files.map(file => <article className="timeline-file" key={file.file_id}><FileTypeIcon category={file.category} /><div className="timeline-file-copy"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></div><span className="timeline-file-meta">{file.extension} · {formatBytes(file.size_bytes)}</span><span className="file-date">{new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(new Date(file.modified_at))}</span>{file.category === 'Image' && <button className="preview-button" onClick={() => void openImagePreview(file)} disabled={previewingFileId === file.file_id}><Eye size={15} /><span>Preview</span></button>}</article>)}</div></div>)}</section>{timelineHasMore && <button className="timeline-load-more" onClick={() => void loadTimeline(timelineFilters, true)} disabled={timelineLoading}>{timelineLoading ? 'Loading…' : 'Load older files'}<ArrowRight size={14} /></button>}</> : <section className="search-empty"><Clock3 size={22} /><strong>No files in this time range</strong><span>Try a wider date range or add and scan another folder.</span></section>}
+        </> : page === 'collections' ? <>
+          <section className="intro-block"><div><p className="page-eyebrow">YOUR SEARCH SHORTCUTS</p><h1>Smart collections</h1><p className="intro-copy">Keep useful searches close. Collections remember your phrase and filters; they update as your library grows.</p></div><span className="phase-chip"><span /> STORED LOCALLY</span></section>
+          {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          {collections.length ? <section className="collection-grid">{collections.map(collection => <article className="collection-card" key={collection.id}><div className="collection-card-icon"><Bookmark size={18} /></div><div className="collection-card-copy"><h2>{collection.name}</h2><p>“{collection.query}”</p><small>{[collection.folder_name, collection.category, collection.sort === 'recent' ? 'Recently modified' : collection.sort === 'name' ? 'Name A–Z' : 'Best match'].filter(Boolean).join(' · ')}</small></div><div className="collection-card-actions"><button className="collection-open" onClick={() => void openSmartCollection(collection)}>Open search<ArrowRight size={14} /></button><button className="collection-delete" onClick={() => void removeSmartCollection(collection.id)} aria-label={`Delete ${collection.name}`} title="Delete collection"><Trash2 size={16} /></button></div></article>)}</section> : <section className="search-empty"><Bookmark size={22} /><strong>No collections yet</strong><span>Run a search and save it as a collection to create your first shortcut.</span><button className="semantic-action" onClick={() => setPage('search')}>Go to search<ArrowRight size={14} /></button></section>}
         </> : <>
           <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}

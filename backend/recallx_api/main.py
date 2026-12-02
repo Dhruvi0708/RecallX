@@ -20,7 +20,8 @@ from recallx_api.scanner import resolve_folder, scan_folder
 from recallx_api.embeddings import MODEL_NAME, _engine, chunk_text, embed_passages, embed_query
 from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
-    get_semantic_status, list_folders, save_semantic_chunks, search_files, semantic_files_to_index,
+    create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
+    save_semantic_chunks, search_files, semantic_files_to_index, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files,
 )
 
@@ -42,6 +43,14 @@ class AnswerRequest(BaseModel):
     query: str = Field(min_length=1, max_length=300)
     folder_id: str | None = Field(default=None, max_length=64)
     category: str | None = Field(default=None, max_length=32)
+
+
+class SmartCollectionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    query: str = Field(min_length=1, max_length=300)
+    folder_id: str | None = Field(default=None, max_length=64)
+    category: str | None = Field(default=None, max_length=32)
+    sort: str = Field(default="relevance", max_length=16)
 
 
 @dataclass
@@ -231,6 +240,42 @@ def search_library(q: str, folder_id: str | None = None, category: str | None = 
         return search_files(q, folder_id, category=category, sort=sort)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
+
+
+@app.get("/api/timeline", tags=["timeline"])
+def knowledge_timeline(period: str = "all", folder_id: str | None = None, category: str | None = None, offset: int = 0) -> list[dict[str, object]]:
+    """Browse indexed files by their last modified date."""
+    try:
+        return timeline_files(period, folder_id, category, offset=offset)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Choose a valid period or file category.") from error
+
+
+@app.get("/api/collections", tags=["collections"])
+def get_smart_collections() -> list[dict[str, object]]:
+    return list_smart_collections()
+
+
+@app.post("/api/collections", status_code=201, tags=["collections"])
+def post_smart_collection(request: SmartCollectionRequest) -> dict[str, object]:
+    name = request.name.strip()
+    query = request.query.strip()
+    if not name or not query:
+        raise HTTPException(status_code=422, detail="A collection name and search phrase are required.")
+    if request.category and request.category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+        raise HTTPException(status_code=422, detail="Choose a valid file category.")
+    if request.sort not in {"relevance", "recent", "name"}:
+        raise HTTPException(status_code=422, detail="Choose a valid sort order.")
+    try:
+        return create_smart_collection(name, query, request.folder_id, request.category, request.sort)
+    except sqlite3.IntegrityError as error:
+        raise HTTPException(status_code=422, detail="That folder is no longer in your RecallX library.") from error
+
+
+@app.delete("/api/collections/{collection_id}", status_code=204, tags=["collections"])
+def remove_smart_collection(collection_id: str) -> None:
+    if not re.fullmatch(r"[\da-f]{32}", collection_id, re.IGNORECASE) or not delete_smart_collection(collection_id):
+        raise HTTPException(status_code=404, detail="Collection not found.")
 
 
 @app.get("/api/semantic/status", tags=["semantic search"])

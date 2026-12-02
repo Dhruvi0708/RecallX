@@ -33,6 +33,40 @@ ipcMain.handle('recallx:list-folders', async event => {
   return callLocalApi('/api/folders')
 })
 
+ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
+  assertTrustedSender(event)
+  const params = new URLSearchParams()
+  if (['week', 'month', 'all'].includes(filters.period)) params.set('period', filters.period)
+  if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (Number.isInteger(filters.offset) && filters.offset >= 0) params.set('offset', String(filters.offset))
+  return callLocalApi(`/api/timeline?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:list-collections', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/collections')
+})
+
+ipcMain.handle('recallx:create-collection', async (event, collection) => {
+  assertTrustedSender(event)
+  if (!collection || typeof collection.name !== 'string' || typeof collection.query !== 'string') throw new Error('A collection name and search phrase are required.')
+  const body = {
+    name: collection.name.trim().slice(0, 60),
+    query: collection.query.trim().slice(0, 300),
+    sort: ['relevance', 'recent', 'name'].includes(collection.sort) ? collection.sort : 'relevance',
+  }
+  if (typeof collection.folderId === 'string' && /^[\da-f]{32}$/i.test(collection.folderId)) body.folder_id = collection.folderId
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(collection.category)) body.category = collection.category
+  return callLocalApi('/api/collections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:delete-collection', async (event, collectionId) => {
+  assertTrustedSender(event)
+  if (typeof collectionId !== 'string' || !/^[\da-f]{32}$/i.test(collectionId)) throw new Error('Invalid collection.')
+  return callLocalApi(`/api/collections/${collectionId}`, { method: 'DELETE' })
+})
+
 ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
