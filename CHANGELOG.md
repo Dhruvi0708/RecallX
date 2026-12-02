@@ -6,3 +6,5 @@
 - Added locally persisted smart collections that save a search phrase and its folder, category, and sort filters.
 - Added a SQLite migration for saved collections and local API routes for timeline and collection management.
 - Added local perceptual image hashes during scanning and a “Find similar” action in screenshot previews.
+- Added a random per-session token between Electron and the loopback API; the API rejects unauthenticated requests and cleans up its token at shutdown.
+- Updated semantic retrieval to score embedding rows in bounded NumPy batches instead of loading the full vector index into memory at once.

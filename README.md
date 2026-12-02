@@ -82,7 +82,7 @@ To enable private AI answers, install [Ollama for Windows](https://ollama.com/do
 - `POST /api/answers` retrieves local passages, asks the local model for a grounded response, and returns numbered citations and source excerpts. Optional `folder_id` and `category` parameters narrow retrieval.
 - `GET /api/files/{file_id}/preview` streams an indexed image preview from its original folder after verifying it remains inside the selected library.
 
-Run the API on loopback only. The desktop main process keeps the selected absolute folder path and passes it to the local service; the renderer receives only a temporary folder ID. Do not expose this API to other devices.
+Run the API on loopback only. `npm run electron:dev` and `npm run electron:preview` create a random API token for each local session, pass it to the API process, and keep a short-lived copy in the RecallX app-data directory for Electron’s main process. The API rejects requests without that token, including browser pages running on localhost. The token file is removed when the API process exits. The desktop main process keeps the selected absolute folder path and passes it to the local service; the renderer receives only a temporary folder ID. Do not expose this API to other devices or run Uvicorn directly without a session token.
 
 ## Verify
 

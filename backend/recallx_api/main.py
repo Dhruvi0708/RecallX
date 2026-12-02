@@ -7,12 +7,13 @@ import uuid
 import sqlite3
 import os
 import re
+import hmac
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
@@ -32,8 +33,22 @@ app.add_middleware(
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "Authorization"],
 )
+
+
+@app.middleware("http")
+async def require_local_api_token(request, call_next):
+    """Require the per-launch Electron token for all local API routes."""
+    if request.method == "OPTIONS":
+        return await call_next(request)
+    expected = os.environ.get("RECALLX_API_TOKEN", "")
+    if len(expected) < 32:
+        return JSONResponse(status_code=503, content={"detail": "Start the local API through RecallX so it can create a secure session."})
+    supplied = request.headers.get("authorization", "")
+    if not hmac.compare_digest(supplied, f"Bearer {expected}"):
+        return JSONResponse(status_code=401, content={"detail": "A valid RecallX local service token is required."})
+    return await call_next(request)
 
 
 class StartScanRequest(BaseModel):

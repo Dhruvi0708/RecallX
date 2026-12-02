@@ -583,31 +583,41 @@ def semantic_search(
             raise ValueError("Unsupported file category")
         conditions.append("f.category=?")
         params.append(category)
+    query = np.asarray(query_vector, dtype=np.float32)
+    query_norm = float(np.linalg.norm(query)) or 1.0
+    best: dict[int, dict[str, object]] = {}
     with _connect() as connection:
-        rows = connection.execute(
+        cursor = connection.execute(
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
             "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, c.passage, c.dimensions, c.embedding "
             "FROM semantic_chunks c JOIN files f ON f.id=c.file_id JOIN folders ON folders.id=f.folder_id WHERE "
             + " AND ".join(conditions),
             params,
-        ).fetchall()
-    query = np.asarray(query_vector, dtype=np.float32)
-    query_norm = float(np.linalg.norm(query)) or 1.0
-    best: dict[int, dict[str, object]] = {}
-    for row in rows:
-        vector = np.frombuffer(row["embedding"], dtype="<f4")
-        if len(vector) != int(row["dimensions"]) or len(vector) != len(query):
-            continue
-        denominator = (float(np.linalg.norm(vector)) or 1.0) * query_norm
-        score = float(np.dot(query, vector) / denominator)
-        file_id = int(row["id"])
-        if file_id not in best or score > float(best[file_id]["score"]):
-            best[file_id] = {
-                "file_id": file_id, "folder_id": row["folder_id"], "folder_name": row["folder_name"],
-                "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
-                "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
-                "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
-            }
+        )
+        while rows := cursor.fetchmany(1024):
+            valid_rows: list[sqlite3.Row] = []
+            vectors: list[object] = []
+            for row in rows:
+                vector = np.frombuffer(row["embedding"], dtype="<f4")
+                if len(vector) != int(row["dimensions"]) or len(vector) != len(query):
+                    continue
+                valid_rows.append(row)
+                vectors.append(vector)
+            if not valid_rows:
+                continue
+            matrix = np.stack(vectors)
+            norms = np.linalg.norm(matrix, axis=1)
+            scores = (matrix @ query) / (np.maximum(norms, 1e-12) * query_norm)
+            for row, score_value in zip(valid_rows, scores):
+                score = float(score_value)
+                file_id = int(row["id"])
+                if file_id not in best or score > float(best[file_id]["score"]):
+                    best[file_id] = {
+                        "file_id": file_id, "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+                        "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+                        "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+                        "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
+                    }
     return sorted(best.values(), key=lambda item: float(item["score"]), reverse=True)[: max(1, min(limit, 100))]
 
 

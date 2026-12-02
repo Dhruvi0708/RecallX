@@ -1,9 +1,20 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+const fs = require('node:fs')
+const os = require('node:os')
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
 const apiUrl = 'http://127.0.0.1:8765'
+const dataRoot = process.env.LOCALAPPDATA || path.join(os.homedir(), '.local', 'share')
+const apiTokenPath = path.join(dataRoot, 'RecallX', 'local-api.token')
+let apiToken = ''
+try { apiToken = fs.readFileSync(apiTokenPath, 'utf8').trim() } catch {}
 const selectedFolders = new Map()
+
+function apiHeaders(extra = {}) {
+  if (!apiToken) throw new Error('RecallX could not read its local service token. Restart the app to reconnect securely.')
+  return { ...extra, Authorization: `Bearer ${apiToken}` }
+}
 
 function assertTrustedSender(event) {
   const senderUrl = event.senderFrame?.url || ''
@@ -14,7 +25,7 @@ function assertTrustedSender(event) {
 async function callLocalApi(route, init) {
   let response
   try {
-    response = await fetch(`${apiUrl}${route}`, init)
+    response = await fetch(`${apiUrl}${route}`, { ...init, headers: apiHeaders(init?.headers) })
   } catch {
     throw new Error('RecallX’s local service is unavailable. Start the API and try again.')
   }
@@ -143,7 +154,7 @@ ipcMain.handle('recallx:file-preview', async (event, fileId) => {
   assertTrustedSender(event)
   if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid image preview request.')
   let response
-  try { response = await fetch(`${apiUrl}/api/files/${fileId}/preview`) }
+  try { response = await fetch(`${apiUrl}/api/files/${fileId}/preview`, { headers: apiHeaders() }) }
   catch { throw new Error('RecallX could not reach the local image preview.') }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
