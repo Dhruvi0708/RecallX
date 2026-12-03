@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -61,6 +61,12 @@ class AnswerRequest(BaseModel):
     query: str = Field(min_length=1, max_length=300)
     folder_id: str | None = Field(default=None, max_length=64)
     category: str | None = Field(default=None, max_length=32)
+    modified_after: str | None = Field(default=None, max_length=10)
+    modified_before: str | None = Field(default=None, max_length=10)
+    min_size: int | None = Field(default=None, ge=0)
+    max_size: int | None = Field(default=None, ge=0)
+    extension: str | None = Field(default=None, max_length=12)
+    file_ids: list[int] | None = Field(default=None, max_length=100)
 
 
 class SmartCollectionRequest(BaseModel):
@@ -69,6 +75,7 @@ class SmartCollectionRequest(BaseModel):
     folder_id: str | None = Field(default=None, max_length=64)
     category: str | None = Field(default=None, max_length=32)
     sort: str = Field(default="relevance", max_length=16)
+    filters: dict[str, object] = Field(default_factory=dict)
 
 
 class SearchHistoryRequest(BaseModel):
@@ -277,12 +284,20 @@ def get_folders() -> list[dict[str, object]]:
 
 
 @app.get("/api/search", tags=["search"])
-def search_library(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+def search_library(
+    q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance",
+    modified_after: str | None = None, modified_before: str | None = None,
+    min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
+    file_ids: list[int] | None = Query(default=None),
+) -> list[dict[str, object]]:
     """Search indexed names, paths, and extracted text using SQLite FTS5."""
-    if not q.strip() or len(q) > 300:
+    has_filters = any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None))
+    if (not q.strip() and not has_filters) or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
     try:
-        return search_files(q, folder_id, category=category, sort=sort)
+        return search_files(q, folder_id, category=category, sort=sort, modified_after=modified_after,
+                            modified_before=modified_before, min_size=min_size, max_size=max_size,
+                            extension=extension, file_ids=file_ids)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
 
@@ -343,9 +358,11 @@ def post_smart_collection(request: SmartCollectionRequest) -> dict[str, object]:
     if request.sort not in {"relevance", "recent", "name"}:
         raise HTTPException(status_code=422, detail="Choose a valid sort order.")
     try:
-        return create_smart_collection(name, query, request.folder_id, request.category, request.sort)
+        return create_smart_collection(name, query, request.folder_id, request.category, request.sort, request.filters)
     except sqlite3.IntegrityError as error:
         raise HTTPException(status_code=422, detail="That folder is no longer in your RecallX library.") from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="One of the saved search filters is invalid.") from error
 
 
 @app.delete("/api/collections/{collection_id}", status_code=204, tags=["collections"])
@@ -390,7 +407,12 @@ def get_semantic_index_job(job_id: str) -> dict[str, object]:
 
 
 @app.get("/api/semantic/search", tags=["semantic search"])
-def search_semantically(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+def search_semantically(
+    q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance",
+    modified_after: str | None = None, modified_before: str | None = None,
+    min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
+    file_ids: list[int] | None = Query(default=None),
+) -> list[dict[str, object]]:
     if not q.strip() or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
     status = get_semantic_status()
@@ -398,7 +420,9 @@ def search_semantically(q: str, folder_id: str | None = None, category: str | No
         raise HTTPException(status_code=409, detail="Build or refresh your local meaning index before using semantic search.")
     try:
         vector = embed_query(q)
-        results = query_semantic_index(MODEL_NAME, vector, folder_id, category)
+        results = query_semantic_index(MODEL_NAME, vector, folder_id, category, modified_after=modified_after,
+                                       modified_before=modified_before, min_size=min_size, max_size=max_size,
+                                       extension=extension, file_ids=file_ids)
         if sort == "recent":
             results.sort(key=lambda item: str(item["modified_at"]), reverse=True)
         elif sort == "name":
@@ -411,7 +435,12 @@ def search_semantically(q: str, folder_id: str | None = None, category: str | No
 
 
 @app.get("/api/hybrid/search", tags=["search"])
-def search_hybrid(q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+def search_hybrid(
+    q: str, folder_id: str | None = None, category: str | None = None, sort: str = "relevance",
+    modified_after: str | None = None, modified_before: str | None = None,
+    min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
+    file_ids: list[int] | None = Query(default=None),
+) -> list[dict[str, object]]:
     """Fuse local full-text and meaning results with weighted reciprocal rank fusion."""
     if not q.strip() or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
@@ -420,16 +449,23 @@ def search_hybrid(q: str, folder_id: str | None = None, category: str | None = N
     if sort not in {"relevance", "recent", "name"}:
         raise HTTPException(status_code=400, detail="The search order is not supported.")
     try:
-        lexical = search_files(q, folder_id, category=category, sort="relevance", limit=100)
-        semantic = query_semantic_index(MODEL_NAME, embed_query(q), folder_id, category, limit=100)
+        lexical = search_files(q, folder_id, category=category, sort="relevance", limit=100,
+                               modified_after=modified_after, modified_before=modified_before,
+                               min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids)
+        semantic = query_semantic_index(MODEL_NAME, embed_query(q), folder_id, category, limit=100,
+                                        modified_after=modified_after, modified_before=modified_before,
+                                        min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The hybrid search request could not be processed.") from error
 
-    # Reciprocal rank fusion combines unlike keyword and cosine scores without
-    # pretending they share a numeric scale. A small semantic weight preference
-    # improves natural-language queries while exact text remains strongly ranked.
+    # Adapt reciprocal rank fusion to query shape: short keyword searches favor
+    # exact terms, while longer questions lean on semantic retrieval. Exact
+    # filename and path matches receive a bounded lexical boost.
     k = 60
-    weighted = (("keyword", lexical, 0.45), ("meaning", semantic, 0.55))
+    query_terms = [term.casefold() for term in re.findall(r"[\w]+", q) if term.upper() not in {"AND", "OR", "NOT"}]
+    question_like = "?" in q or len(query_terms) > 4 or bool(re.match(r"\s*(how|what|when|where|why|who|which)\b", q, re.IGNORECASE))
+    keyword_weight, meaning_weight = (0.40, 0.60) if question_like else (0.64, 0.36)
+    weighted = (("keyword", lexical, keyword_weight), ("meaning", semantic, meaning_weight))
     merged: dict[int, dict[str, object]] = {}
     for source, rows, weight in weighted:
         for rank, row in enumerate(rows, 1):
@@ -443,11 +479,19 @@ def search_hybrid(q: str, folder_id: str | None = None, category: str | None = N
                 # Prefer lexical excerpts when both retrievers locate the file.
                 if source == "keyword":
                     item["snippet"] = row["snippet"]
-            item["score"] = float(item["score"]) + weight / (k + rank)
-    max_score = (0.45 + 0.55) / (k + 1)
+            contribution = weight / (k + rank)
+            if source == "keyword" and query_terms:
+                title_words = {word.casefold() for word in re.findall(r"[\w]+", f"{row['name']} {row['relative_path']}")}
+                title_coverage = sum(1 for term in query_terms if any(word.startswith(term) for word in title_words)) / len(query_terms)
+                contribution *= 1 + 0.45 * title_coverage
+            item["score"] = float(item["score"]) + contribution
+            reasons = list(item.get("match_reasons", []))
+            reasons.extend(row.get("match_reasons", []))
+            item["match_reasons"] = list(dict.fromkeys(reasons))
+    max_score = max(keyword_weight * 1.45, meaning_weight) / (k + 1)
     results = list(merged.values())
     for item in results:
-        item["score"] = round(float(item["score"]) / max_score, 5)
+        item["score"] = round(min(1.0, float(item["score"]) / max_score), 5)
     if sort == "recent":
         results.sort(key=lambda item: (str(item["modified_at"]), float(item["score"])), reverse=True)
     elif sort == "name":
@@ -486,11 +530,20 @@ def answer_from_library(request: AnswerRequest) -> dict[str, object]:
 
     try:
         if get_semantic_status()["status"] == "ready":
-            evidence = search_hybrid(query, folder_id=request.folder_id, category=request.category, sort="relevance")[:6]
+            evidence = search_hybrid(query, folder_id=request.folder_id, category=request.category, sort="relevance",
+                                     modified_after=request.modified_after, modified_before=request.modified_before,
+                                     min_size=request.min_size, max_size=request.max_size, extension=request.extension,
+                                     file_ids=request.file_ids)[:6]
         else:
-            evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance")
+            evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
+                                    modified_after=request.modified_after, modified_before=request.modified_before,
+                                    min_size=request.min_size, max_size=request.max_size, extension=request.extension,
+                                    file_ids=request.file_ids)
     except HTTPException:
-        evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance")
+        evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
+                                modified_after=request.modified_after, modified_before=request.modified_before,
+                                min_size=request.min_size, max_size=request.max_size, extension=request.extension,
+                                file_ids=request.file_ids)
     sources = [
         {
             "citation": index,

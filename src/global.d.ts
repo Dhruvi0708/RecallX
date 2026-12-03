@@ -48,12 +48,19 @@ interface RecallXSearchResult extends RecallXScanFile {
   fuzzy_match?: boolean
   query_suggestion?: string | null
   source_references?: string[]
+  match_reasons?: string[]
 }
 
 interface RecallXSearchFilters {
   folderId?: string
   category?: string
   sort?: 'relevance' | 'recent' | 'name'
+  modifiedAfter?: string
+  modifiedBefore?: string
+  minSizeBytes?: number
+  maxSizeBytes?: number
+  extension?: string
+  fileIds?: number[]
 }
 
 interface RecallXSemanticStatus {
@@ -108,6 +115,7 @@ interface RecallXSmartCollection {
   folder_name: string | null
   category: string | null
   sort: 'relevance' | 'recent' | 'name'
+  filters?: Pick<RecallXSearchFilters, 'modifiedAfter' | 'modifiedBefore' | 'minSizeBytes' | 'maxSizeBytes' | 'extension'>
   created_at: string
 }
 
@@ -124,7 +132,7 @@ interface RecallXDesktopBridge {
   listFolders: () => Promise<RecallXSavedFolder[]>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   listCollections: () => Promise<RecallXSmartCollection[]>
-  createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort'] }) => Promise<RecallXSmartCollection>
+  createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   getSearchSuggestions: (query: string) => Promise<string[]>

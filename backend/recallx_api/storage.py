@@ -11,7 +11,7 @@ import threading
 import uuid
 from difflib import SequenceMatcher
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -205,6 +205,11 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 );
                 CREATE INDEX search_history_recent ON search_history(searched_at DESC);
                 INSERT INTO schema_migrations(version, applied_at) VALUES (8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 9:
+            connection.executescript("""
+                ALTER TABLE smart_collections ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}';
+                INSERT INTO schema_migrations(version, applied_at) VALUES (9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
@@ -571,11 +576,89 @@ def _fuzzy_fts_expression(connection: sqlite3.Connection, query: str) -> tuple[s
     return " AND ".join(alternatives), " ".join(suggestions)
 
 
-def search_files(query: str, folder_id: str | None = None, limit: int = 100, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
+def _add_metadata_filters(
+    clause: str,
+    params: list[object],
+    modified_after: str | None,
+    modified_before: str | None,
+    min_size: int | None,
+    max_size: int | None,
+    extension: str | None,
+    file_ids: list[int] | None,
+) -> str:
+    if modified_after:
+        date.fromisoformat(modified_after)
+        clause += " AND f.modified_at>=?"
+        params.append(modified_after)
+    if modified_before:
+        exclusive_before = date.fromisoformat(modified_before).toordinal() + 1
+        clause += " AND f.modified_at<?"
+        params.append(date.fromordinal(exclusive_before).isoformat())
+    if min_size is not None:
+        clause += " AND f.size_bytes>=?"
+        params.append(max(0, min_size))
+    if max_size is not None:
+        clause += " AND f.size_bytes<=?"
+        params.append(max(0, max_size))
+    if min_size is not None and max_size is not None and min_size > max_size:
+        raise ValueError("Minimum size cannot be greater than maximum size")
+    if extension:
+        normalized = extension.strip().lstrip(".").upper()
+        if not re.fullmatch(r"[A-Z0-9]{1,12}", normalized):
+            raise ValueError("Unsupported file extension")
+        clause += " AND upper(f.extension)=?"
+        params.append(normalized)
+    if file_ids is not None:
+        if len(file_ids) > 100:
+            raise ValueError("Search can be limited to at most 100 files")
+        valid_ids = sorted({int(file_id) for file_id in file_ids if int(file_id) > 0})
+        if not valid_ids:
+            clause += " AND 0"
+        else:
+            clause += f" AND f.id IN ({','.join('?' for _ in valid_ids)})"
+            params.extend(valid_ids)
+    return clause
+
+
+def _match_reasons(query: str, name: str, path: str, text: str, fuzzy: bool = False, meaning: bool = False) -> list[str]:
+    if meaning:
+        return ["A passage is related to your query by meaning"]
+    terms = [term.casefold() for term in _WORD.findall(query) if term.upper() not in {"AND", "OR", "NOT"}]
+    if not terms:
+        return ["Matched your search"]
+    name_words = {term.casefold() for term in _WORD.findall(name)}
+    path_words = {term.casefold() for term in _WORD.findall(path)}
+    body_words = {term.casefold() for term in _WORD.findall(text)}
+    reasons = []
+    if any(any(word.startswith(term) for word in name_words) for term in terms):
+        reasons.append("Matched in the file name")
+    if any(any(word.startswith(term) for word in path_words) for term in terms):
+        reasons.append("Matched in the folder path")
+    if any(any(word.startswith(term) for word in body_words) for term in terms):
+        reasons.append("Matched in extracted text")
+    if fuzzy:
+        reasons.insert(0, "Found using a close spelling")
+    return reasons or ["Matched your search"]
+
+
+def search_files(
+    query: str,
+    folder_id: str | None = None,
+    limit: int = 100,
+    category: str | None = None,
+    sort: str = "relevance",
+    modified_after: str | None = None,
+    modified_before: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    extension: str | None = None,
+    file_ids: list[int] | None = None,
+) -> list[dict[str, object]]:
     expression = _fts_expression(query)
-    if not expression:
+    metadata_only = not expression
+    if metadata_only and not any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None)):
         return []
-    params: list[object] = [expression]
+    params: list[object] = [] if metadata_only else [expression]
     folder_clause = ""
     if folder_id:
         folder_clause = "AND f.folder_id=?"
@@ -585,6 +668,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
             raise ValueError("Unsupported file category")
         folder_clause += " AND f.category=?"
         params.append(category)
+    folder_clause = _add_metadata_filters(folder_clause, params, modified_after, modified_before, min_size, max_size, extension, file_ids)
     order_clause = {
         "relevance": "rank, f.modified_at DESC",
         "recent": "f.modified_at DESC, rank",
@@ -596,15 +680,28 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
     fuzzy = False
     suggestion = ""
     with _connect() as connection:
-        select = (
-            "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
-            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.page_texts_json, "
-            "snippet(files_fts, 2, '[[', ']]', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
-            "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
-            f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?"
-        )
+        if metadata_only:
+            metadata_order = {
+                "relevance": "f.modified_at DESC, f.name COLLATE NOCASE",
+                "recent": "f.modified_at DESC, f.name COLLATE NOCASE",
+                "name": "f.name COLLATE NOCASE ASC",
+            }[sort]
+            select = (
+                "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+                "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.page_texts_json, "
+                "'' AS snippet, 0.0 AS rank FROM files f JOIN folders ON folders.id=f.folder_id "
+                f"WHERE 1=1 {folder_clause} ORDER BY {metadata_order} LIMIT ?"
+            )
+        else:
+            select = (
+                "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+                "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.page_texts_json, "
+                "snippet(files_fts, 2, '[[', ']]', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
+                "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
+                f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?"
+            )
         rows = connection.execute(select, params).fetchall()
-        if not rows:
+        if not rows and not metadata_only:
             fuzzy_query = _fuzzy_fts_expression(connection, query)
             if fuzzy_query:
                 fuzzy_expression, suggestion = fuzzy_query
@@ -620,6 +717,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
             "ocr_lines": json.loads(row["ocr_lines_json"]),
             "fuzzy_match": fuzzy,
             "query_suggestion": suggestion if fuzzy else None,
+            "match_reasons": ["Matched your filters"] if metadata_only else _match_reasons(query, str(row["name"]), str(row["relative_path"]), str(row["text_content"]), fuzzy=fuzzy),
             "source_references": _source_references(
                 query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
             ),
@@ -741,25 +839,39 @@ def timeline_files(period: str = "all", folder_id: str | None = None, category: 
 def list_smart_collections() -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT c.id, c.name, c.query, c.folder_id, f.name AS folder_name, c.category, c.sort, c.created_at "
+            "SELECT c.id, c.name, c.query, c.folder_id, f.name AS folder_name, c.category, c.sort, c.filters_json, c.created_at "
             "FROM smart_collections c LEFT JOIN folders f ON f.id=c.folder_id ORDER BY c.created_at DESC"
         ).fetchall()
     return [{"id": row["id"], "name": row["name"], "query": row["query"], "folder_id": row["folder_id"],
-             "folder_name": row["folder_name"], "category": row["category"], "sort": row["sort"], "created_at": row["created_at"]}
+             "folder_name": row["folder_name"], "category": row["category"], "sort": row["sort"],
+             "filters": json.loads(row["filters_json"] or "{}"), "created_at": row["created_at"]}
             for row in rows]
 
 
-def create_smart_collection(name: str, query: str, folder_id: str | None, category: str | None, sort: str) -> dict[str, object]:
+def create_smart_collection(name: str, query: str, folder_id: str | None, category: str | None, sort: str, filters: dict[str, object] | None = None) -> dict[str, object]:
     collection_id = uuid.uuid4().hex
     created_at = _utc_now()
+    saved_filters: dict[str, object] = {}
+    for key in ("modifiedAfter", "modifiedBefore"):
+        value = (filters or {}).get(key)
+        if isinstance(value, str):
+            saved_filters[key] = date.fromisoformat(value).isoformat()
+    for key in ("minSizeBytes", "maxSizeBytes"):
+        value = (filters or {}).get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            saved_filters[key] = value
+    extension = (filters or {}).get("extension")
+    if isinstance(extension, str) and re.fullmatch(r"[A-Za-z0-9]{1,12}", extension.lstrip(".")):
+        saved_filters["extension"] = extension.lstrip(".").upper()
     with _connect() as connection:
         connection.execute(
-            "INSERT INTO smart_collections(id, name, query, folder_id, category, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (collection_id, name, query, folder_id, category, sort, created_at),
+            "INSERT INTO smart_collections(id, name, query, folder_id, category, sort, created_at, filters_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (collection_id, name, query, folder_id, category, sort, created_at, json.dumps(saved_filters, separators=(",", ":"))),
         )
         folder = connection.execute("SELECT name FROM folders WHERE id=?", (folder_id,)).fetchone() if folder_id else None
     return {"id": collection_id, "name": name, "query": query, "folder_id": folder_id,
-            "folder_name": folder["name"] if folder else None, "category": category, "sort": sort, "created_at": created_at}
+            "folder_name": folder["name"] if folder else None, "category": category, "sort": sort,
+            "filters": saved_filters, "created_at": created_at}
 
 
 def delete_smart_collection(collection_id: str) -> bool:
@@ -903,6 +1015,12 @@ def semantic_search(
     folder_id: str | None = None,
     category: str | None = None,
     limit: int = 50,
+    modified_after: str | None = None,
+    modified_before: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    extension: str | None = None,
+    file_ids: list[int] | None = None,
 ) -> list[dict[str, object]]:
     import numpy as np
 
@@ -916,6 +1034,11 @@ def semantic_search(
             raise ValueError("Unsupported file category")
         conditions.append("f.category=?")
         params.append(category)
+    metadata_params: list[object] = []
+    metadata_clause = _add_metadata_filters("", metadata_params, modified_after, modified_before, min_size, max_size, extension, file_ids)
+    if metadata_clause:
+        conditions.extend(metadata_clause.removeprefix(" AND ").split(" AND "))
+        params.extend(metadata_params)
     query = np.asarray(query_vector, dtype=np.float32)
     query_norm = float(np.linalg.norm(query)) or 1.0
     best: dict[int, dict[str, object]] = {}
@@ -953,6 +1076,7 @@ def semantic_search(
                         "source_references": _source_references(
                             str(row["passage"]), str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
                         ),
+                        "match_reasons": _match_reasons("", str(row["name"]), str(row["relative_path"]), str(row["passage"]), meaning=True),
                     }
     return sorted(best.values(), key=lambda item: float(item["score"]), reverse=True)[: max(1, min(limit, 100))]
 

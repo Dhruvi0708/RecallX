@@ -28,6 +28,80 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value))
 }
 
+function parseNaturalSearch(input: string): { query: string; filters: RecallXSearchFilters; intent: string[] } {
+  let query = input
+  const filters: RecallXSearchFilters = {}
+  const intent: string[] = []
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const addDays = (value: Date, days: number) => { const next = new Date(value); next.setDate(next.getDate() + days); return next }
+  const iso = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+  const dayEnd = (start: Date) => addDays(start, 1)
+  const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  const weekday = query.match(/\blast\s+(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/i)
+  if (weekday) {
+    const target = weekdayNames.indexOf(weekday[1].toLowerCase())
+    const back = (today.getDay() - target + 7) % 7 || 7
+    const start = addDays(today, -back)
+    filters.modifiedAfter = iso(start)
+    filters.modifiedBefore = iso(start)
+    intent.push(`Modified last ${weekday[1]}`)
+    query = query.replace(weekday[0], ' ')
+  } else {
+    const ranges: Array<{ pattern: RegExp; label: string; get: () => [Date, Date] }> = [
+      { pattern: /\b(?:today)\b/i, label: 'Modified today', get: () => [today, dayEnd(today)] },
+      { pattern: /\byesterday\b/i, label: 'Modified yesterday', get: () => { const d = addDays(today, -1); return [d, dayEnd(d)] } },
+      { pattern: /\b(?:last|past)\s+7\s+days\b|\bpast\s+week\b/i, label: 'Modified in the past week', get: () => [addDays(today, -6), dayEnd(today)] },
+      { pattern: /\blast\s+week\b/i, label: 'Modified last week', get: () => { const monday = addDays(today, -((today.getDay() + 6) % 7)); const start = addDays(monday, -7); return [start, monday] } },
+      { pattern: /\bthis\s+week\b/i, label: 'Modified this week', get: () => { const start = addDays(today, -((today.getDay() + 6) % 7)); return [start, addDays(start, 7)] } },
+      { pattern: /\blast\s+month\b/i, label: 'Modified last month', get: () => { const start = new Date(today.getFullYear(), today.getMonth() - 1, 1); return [start, new Date(today.getFullYear(), today.getMonth(), 1)] } },
+      { pattern: /\bthis\s+month\b/i, label: 'Modified this month', get: () => { const start = new Date(today.getFullYear(), today.getMonth(), 1); return [start, new Date(today.getFullYear(), today.getMonth() + 1, 1)] } },
+    ]
+    for (const range of ranges) {
+      const match = query.match(range.pattern)
+      if (match) {
+        const [start, end] = range.get()
+        filters.modifiedAfter = iso(start)
+        filters.modifiedBefore = iso(addDays(end, -1))
+        intent.push(range.label)
+        query = query.replace(match[0], ' ')
+        break
+      }
+    }
+  }
+
+  const sizeUnit = (value: string, unit: string) => Math.round(Number(value) * ({ b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 }[unit.toLowerCase()] || 1))
+  const sizeRange = query.match(/\bbetween\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\s+and\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\b/i)
+  if (sizeRange) {
+    filters.minSizeBytes = sizeUnit(sizeRange[1], sizeRange[2]); filters.maxSizeBytes = sizeUnit(sizeRange[3], sizeRange[4])
+    intent.push(`Size ${sizeRange[1]}–${sizeRange[3]} ${sizeRange[2].toUpperCase()}`); query = query.replace(sizeRange[0], ' ')
+  } else {
+    const minSize = query.match(/\b(?:larger|bigger|greater)\s+than\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\b|\b(?:over|above|at\s+least)\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\b/i)
+    const maxSize = query.match(/\b(?:smaller|less)\s+than\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\b|\b(?:under|below|up\s+to)\s+(\d+(?:\.\d+)?)\s*(b|kb|mb|gb)\b/i)
+    if (minSize) {
+      const value = minSize[1] || minSize[3], unit = minSize[2] || minSize[4]
+      filters.minSizeBytes = sizeUnit(value, unit); intent.push(`At least ${value} ${unit.toUpperCase()}`); query = query.replace(minSize[0], ' ')
+    }
+    if (maxSize) {
+      const value = maxSize[1] || maxSize[3], unit = maxSize[2] || maxSize[4]
+      filters.maxSizeBytes = sizeUnit(value, unit); intent.push(`Up to ${value} ${unit.toUpperCase()}`); query = query.replace(maxSize[0], ' ')
+    }
+  }
+
+  const category = query.match(/\b(image|images|screenshot|screenshots|code|spreadsheets?|documents?|archives?)\s+files?\b/i)
+  if (category) {
+    const kind = category[1].toLowerCase()
+    filters.category = /image|screenshot/.test(kind) ? 'Image' : kind === 'code' ? 'Code' : /spreadsheet/.test(kind) ? 'Spreadsheet' : /archive/.test(kind) ? 'Archive' : 'Document'
+    intent.push(`Type: ${filters.category}`); query = query.replace(category[0], ' ')
+  }
+  const extension = query.match(/\bextension\s*:\s*\.?([a-z0-9]{1,12})\b|\.([a-z0-9]{2,8})\b|\b(pdf|docx|pptx|xlsx|csv|md|txt|py|ts|tsx|js)\s+files?\b/i)
+  if (extension) {
+    filters.extension = (extension[1] || extension[2] || extension[3]).toUpperCase()
+    intent.push(`Extension: .${filters.extension.toLowerCase()}`); query = query.replace(extension[0], ' ')
+  }
+  return { query: query.replace(/\s+/g, ' ').trim(), filters, intent }
+}
+
 function Brand() {
   return <div className="brand-lockup"><span className="brand-glyph"><i /><i /><i /><i /></span><span>Recall<span className="brand-x">X</span></span></div>
 }
@@ -109,15 +183,17 @@ function renderMatchedSnippet(snippet: string) {
   return snippet.split(/(\[\[.*?\]\])/g).map((part, index) => part.startsWith('[[') && part.endsWith(']]') ? <mark key={index}>{part.slice(2, -2)}</mark> : part)
 }
 
-function SearchResults({ results, loading, query, onPreview, previewingFileId }: { results: RecallXSearchResult[]; loading: boolean; query: string; onPreview: (result: RecallXSearchResult) => void; previewingFileId: number }) {
-  if (!query.trim()) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
+function SearchResults({ results, loading, query, hasSearched, onPreview, previewingFileId, selectedFileIds, onToggleSelection, onSelectAll, onSearchWithinSelected, isLimited, onClearFileLimit }: { results: RecallXSearchResult[]; loading: boolean; query: string; hasSearched: boolean; onPreview: (result: RecallXSearchResult) => void; previewingFileId: number; selectedFileIds: number[]; onToggleSelection: (fileId: number) => void; onSelectAll: (fileIds: number[]) => void; onSearchWithinSelected: () => void; isLimited: boolean; onClearFileLimit: () => void }) {
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
+  if (!hasSearched) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No files match these filters</strong><span>Try another phrase or broaden your folder and file type filters.</span></div>
+  const allVisibleSelected = results.every(result => selectedFileIds.includes(result.file_id))
   return <section className="files-section search-results-section">
-    <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results[0]?.fuzzy_match ? <>No exact match for <strong className="query-highlight">“{query}”</strong>. Closest indexed terms: <strong className="query-highlight">{results[0].query_suggestion}</strong>.</> : <>Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</>}</p></div><span className="file-count-pill">On this device</span></div>
+    <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results[0]?.fuzzy_match ? <>No exact match for <strong className="query-highlight">“{query}”</strong>. Closest indexed terms: <strong className="query-highlight">{results[0].query_suggestion}</strong>.</> : query.trim() ? <>Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</> : <>Showing {results.length} files matching your filters.</>}</p></div><div className="search-results-actions"><label className="select-results-label"><input type="checkbox" checked={allVisibleSelected} onChange={() => onSelectAll(allVisibleSelected ? selectedFileIds.filter(id => !results.some(result => result.file_id === id)) : [...new Set([...selectedFileIds, ...results.map(result => result.file_id)])].slice(-100))} /> Select visible</label>{selectedFileIds.length > 0 && <button className="collection-open" onClick={onSearchWithinSelected}>Search within selected ({selectedFileIds.length})</button>}{isLimited && <button className="clear-filters" onClick={onClearFileLimit}>Search all files</button>}{selectedFileIds.length > 0 && results.some(result => selectedFileIds.includes(result.file_id)) && <button className="clear-filters" onClick={() => onSelectAll([])}>Clear selection</button>}</div></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
+      <input className="search-result-select" type="checkbox" checked={selectedFileIds.includes(result.file_id)} onChange={() => onToggleSelection(result.file_id)} aria-label={`Select ${result.name} for search`} />
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote></div>
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote><details className="match-explanation"><summary>Why this matched</summary><ul>{(result.match_reasons?.length ? result.match_reasons : [result.match_type === 'meaning' ? 'Related to your query by meaning' : 'Matched your search terms']).map(reason => <li key={reason}>{reason}</li>)}</ul></details></div>
       {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
@@ -274,6 +350,9 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
+  const [searchHasRun, setSearchHasRun] = useState(false)
+  const [searchIntent, setSearchIntent] = useState<string[]>([])
+  const [selectedFileIds, setSelectedFileIds] = useState<number[]>([])
   const [searchSuggestions, setSearchSuggestions] = useState<string[]>([])
   const [searchHistory, setSearchHistory] = useState<RecallXSearchHistoryItem[]>([])
   const [showSearchSuggestions, setShowSearchSuggestions] = useState(false)
@@ -459,14 +538,20 @@ function MainApp() {
   }
 
   async function executeSearch(searchText: string) {
-    const query = searchText.trim()
+    const rawQuery = searchText.trim()
+    const parsed = parseNaturalSearch(rawQuery)
+    const query = parsed.query
+    const nextFilters = { ...searchFilters, ...parsed.filters }
     setPage('search')
     setShowSearchSuggestions(false)
     setError('')
-    setSearchQuery(query)
+    setSearchQuery(rawQuery)
     setSearchSubmittedQuery(query)
+    setSearchFilters(nextFilters)
+    setSearchIntent(parsed.intent)
+    setSearchHasRun(true)
     setAnswer(null)
-    if (!query) {
+    if (!query && !parsed.intent.length && !nextFilters.fileIds?.length) {
       setSearchResults([])
       return
     }
@@ -474,9 +559,9 @@ function MainApp() {
       setError('Search is available in the RecallX desktop app.')
       return
     }
-    void window.recallx.recordSearchHistory(query).then(setSearchHistory).catch(() => {})
+    void window.recallx.recordSearchHistory(rawQuery).then(setSearchHistory).catch(() => {})
     setSearchLoading(true)
-    try { setSearchResults(await runSearch(query, searchFilters, searchMode)) }
+    try { setSearchResults(await runSearch(query, nextFilters, query ? searchMode : 'keyword')) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
     finally { setSearchLoading(false) }
   }
@@ -504,16 +589,22 @@ function MainApp() {
 
   async function updateSearchFilters(next: RecallXSearchFilters) {
     setSearchFilters(next)
-    if (!searchSubmittedQuery || !window.recallx) return
+    if (!searchHasRun || !window.recallx) return
+    if (!searchSubmittedQuery.trim() && !next.folderId && !next.category && !next.modifiedAfter && !next.modifiedBefore && next.minSizeBytes == null && next.maxSizeBytes == null && !next.extension && !next.fileIds?.length) {
+      setSearchResults([])
+      setSearchHasRun(false)
+      return
+    }
     setSearchLoading(true)
     setError('')
-    try { setSearchResults(await runSearch(searchSubmittedQuery, next, searchMode)) }
+    try { setSearchResults(await runSearch(searchSubmittedQuery, next, searchSubmittedQuery ? searchMode : 'keyword')) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The filters could not be applied.') }
     finally { setSearchLoading(false) }
   }
 
   async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' | 'hybrid' = searchMode) {
     if (!window.recallx) throw new Error('Search is available in the RecallX desktop app.')
+    if (!query.trim()) return window.recallx.searchFiles('', filters)
     if (mode === 'semantic') return window.recallx.semanticSearch(query, filters)
     if (mode === 'hybrid' && semanticStatus.status === 'ready') return window.recallx.hybridSearch(query, filters)
     return window.recallx.searchFiles(query, filters)
@@ -537,7 +628,7 @@ function MainApp() {
     event.preventDefault()
     if (!window.recallx || !searchSubmittedQuery.trim()) return
     try {
-      const created = await window.recallx.createCollection({ name: collectionName.trim(), query: searchSubmittedQuery, folderId: searchFilters.folderId, category: searchFilters.category, sort: searchFilters.sort })
+      const created = await window.recallx.createCollection({ name: collectionName.trim(), query: searchSubmittedQuery, folderId: searchFilters.folderId, category: searchFilters.category, sort: searchFilters.sort, filters: { modifiedAfter: searchFilters.modifiedAfter, modifiedBefore: searchFilters.modifiedBefore, minSizeBytes: searchFilters.minSizeBytes, maxSizeBytes: searchFilters.maxSizeBytes, extension: searchFilters.extension } })
       setCollections(current => [created, ...current])
       setCollectionName('')
       setShowCollectionForm(false)
@@ -545,10 +636,12 @@ function MainApp() {
   }
 
   async function openSmartCollection(collection: RecallXSmartCollection) {
-    const filters: RecallXSearchFilters = { folderId: collection.folder_id || undefined, category: collection.category || undefined, sort: collection.sort }
+    const filters: RecallXSearchFilters = { ...(collection.filters || {}), folderId: collection.folder_id || undefined, category: collection.category || undefined, sort: collection.sort }
     setSearchFilters(filters)
     setSearchQuery(collection.query)
     setSearchSubmittedQuery(collection.query)
+    setSearchHasRun(true)
+    setSearchIntent([])
     setAnswer(null)
     setPage('search')
     setSearchLoading(true)
@@ -566,7 +659,11 @@ function MainApp() {
   }
 
   async function askLocalModel() {
-    const query = (searchQuery.trim() || searchSubmittedQuery.trim())
+    const rawQuery = searchQuery.trim() || searchSubmittedQuery.trim()
+    const parsed = parseNaturalSearch(rawQuery)
+    const query = parsed.query
+    const answerFilters = { ...searchFilters, ...parsed.filters }
+    if (!query) { setError('Add a question or search term to ask your files.'); return }
     if (!query || !window.recallx) return
     setPage('search')
     setError('')
@@ -576,7 +673,7 @@ function MainApp() {
     setAnswerLoading(true)
     setSearchLoading(true)
     try {
-      const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, searchFilters), runSearch(query, searchFilters, searchMode)])
+      const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, answerFilters), runSearch(query, answerFilters, searchMode)])
       setAnswer(nextAnswer)
       setSearchResults(nextResults)
     }
@@ -592,10 +689,10 @@ function MainApp() {
 
   async function updateSearchMode(mode: 'keyword' | 'semantic' | 'hybrid') {
     setSearchMode(mode)
-    if (!searchSubmittedQuery || !window.recallx) return
+    if (!searchHasRun || !window.recallx) return
     setSearchLoading(true)
     setError('')
-    try { setSearchResults(await runSearch(searchSubmittedQuery, searchFilters, mode)) }
+    try { setSearchResults(await runSearch(searchSubmittedQuery, searchFilters, searchSubmittedQuery ? mode : 'keyword')) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not be completed.') }
     finally { setSearchLoading(false) }
   }
@@ -683,7 +780,7 @@ function MainApp() {
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <div className="search-composer" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowSearchSuggestions(false) }}>
-            <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" role="combobox" aria-autocomplete="list" aria-expanded={showSearchSuggestions && searchOptions.length > 0} aria-controls="search-suggestion-list" aria-activedescendant={activeSearchOption >= 0 ? searchOptions[activeSearchOption]?.id : undefined} onFocus={() => setShowSearchSuggestions(true)} onKeyDown={handleSearchInputKeyDown} value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSuggestions([]); setShowSearchSuggestions(true); setActiveSearchOption(-1); setSearchSubmittedQuery(''); setSearchResults([]); setAnswer(null) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+            <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" role="combobox" aria-autocomplete="list" aria-expanded={showSearchSuggestions && searchOptions.length > 0} aria-controls="search-suggestion-list" aria-activedescendant={activeSearchOption >= 0 ? searchOptions[activeSearchOption]?.id : undefined} onFocus={() => setShowSearchSuggestions(true)} onKeyDown={handleSearchInputKeyDown} value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSuggestions([]); setShowSearchSuggestions(true); setActiveSearchOption(-1); setSearchSubmittedQuery(''); setSearchHasRun(false); setSearchIntent([]); setSearchResults([]); setAnswer(null) }} placeholder="Try “invoices from last month” or “PDF files over 5 MB”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
             {showSearchSuggestions && searchOptions.length > 0 && <div className="search-suggestion-panel" id="search-suggestion-list" role="listbox" aria-label="Search suggestions and recent searches">
               {searchSuggestions.length > 0 && <div className="search-suggestion-group"><span className="search-suggestion-heading">SUGGESTED TERMS</span>{searchSuggestions.map(term => { const optionIndex = searchOptions.findIndex(option => option.id === `suggestion-${term}`); const value = searchQuery.slice(0, searchQuery.length - searchPrefix.length) + term; return <button id={`suggestion-${term}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" key={term} onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(value)}><Search size={14} /><span>{value}</span><small>Search</small></button> })}</div>}
               {searchHistory.length > 0 && <div className="search-suggestion-group"><div className="search-suggestion-history-heading"><span className="search-suggestion-heading">RECENT SEARCHES · STORED ON THIS DEVICE</span><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => void clearSearchHistory()}>Clear</button></div>{searchHistory.map(item => { const optionIndex = searchOptions.findIndex(option => option.id === `history-${item.id}`); return <div className="search-history-option-row" key={item.id}><button id={`history-${item.id}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(item.query)}><History size={14} /><span>{item.query}</span><small>{formatDate(item.searched_at)}</small></button><button type="button" className="search-history-remove" title="Remove this search" aria-label={`Remove ${item.query} from search history`} onMouseDown={event => event.preventDefault()} onClick={() => void deleteSearchHistoryItem(item.id)}><X size={13} /></button></div> })}</div>}
@@ -697,18 +794,25 @@ function MainApp() {
               {semanticStatus.status === 'indexing' && <div className="semantic-progress"><span className={semanticStatus.indexed_files ? '' : 'indeterminate'} style={{ width: semanticStatus.indexed_files ? `${Math.min(100, semanticStatus.indexed_files / Math.max(semanticStatus.total_files, 1) * 100)}%` : undefined }} /></div>}
             </div>{semanticStatus.status !== 'indexing' && <button className="semantic-action" type="button" onClick={() => void startSemanticIndex()} disabled={semanticBusy || scanRunning || !semanticStatus.total_files}>{semanticBusy ? 'Starting…' : semanticStatus.status === 'ready' ? 'Refresh index' : semanticStatus.status === 'failed' ? 'Retry' : semanticStatus.status === 'needs_refresh' ? 'Refresh index' : 'Build index'}<ArrowRight size={14} /></button>}
           </section>
-          {searchSubmittedQuery && <section className="search-filter-panel" aria-label="Search filters">
-            <div className="filter-panel-heading"><span className="filter-heading-icon"><Search size={15} /></span><div><strong>Refine your results</strong><small>Choose where to look and how to sort matches.</small></div><button type="button" className="clear-filters" onClick={() => void updateSearchFilters({ sort: 'relevance' })}>Clear filters</button></div>
+          {searchHasRun && <section className="search-filter-panel" aria-label="Search filters">
+            <div className="filter-panel-heading"><span className="filter-heading-icon"><Search size={15} /></span><div><strong>Refine your results</strong><small>Choose where to look, when files changed, and which files to include.</small></div><button type="button" className="clear-filters" onClick={() => { setSearchIntent([]); void updateSearchFilters({ sort: 'relevance' }) }}>Clear filters</button></div>
             <div className="search-filter-controls">
               <label><span>Folder</span><select value={searchFilters.folderId || ''} onChange={event => void updateSearchFilters({ ...searchFilters, folderId: event.target.value || undefined })}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label>
               <label><span>File type</span><select value={searchFilters.category || ''} onChange={event => void updateSearchFilters({ ...searchFilters, category: event.target.value || undefined })}><option value="">All file types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label>
               <label><span>Sort by</span><select value={searchFilters.sort || 'relevance'} onChange={event => void updateSearchFilters({ ...searchFilters, sort: event.target.value as RecallXSearchFilters['sort'] })}><option value="relevance">Best match</option><option value="recent">Recently modified</option><option value="name">Name, A to Z</option></select></label>
+              <label><span>Modified after</span><input type="date" value={searchFilters.modifiedAfter || ''} onChange={event => void updateSearchFilters({ ...searchFilters, modifiedAfter: event.target.value || undefined })} /></label>
+              <label><span>Modified through</span><input type="date" value={searchFilters.modifiedBefore || ''} onChange={event => void updateSearchFilters({ ...searchFilters, modifiedBefore: event.target.value || undefined })} /></label>
+              <label><span>Minimum size · MB</span><input type="number" min="0" step="0.1" value={searchFilters.minSizeBytes == null ? '' : (searchFilters.minSizeBytes / 1024 ** 2).toFixed(1)} onChange={event => void updateSearchFilters({ ...searchFilters, minSizeBytes: event.target.value === '' ? undefined : Math.round(Number(event.target.value) * 1024 ** 2) })} /></label>
+              <label><span>Maximum size · MB</span><input type="number" min="0" step="0.1" value={searchFilters.maxSizeBytes == null ? '' : (searchFilters.maxSizeBytes / 1024 ** 2).toFixed(1)} onChange={event => void updateSearchFilters({ ...searchFilters, maxSizeBytes: event.target.value === '' ? undefined : Math.round(Number(event.target.value) * 1024 ** 2) })} /></label>
+              <label><span>Extension</span><input type="text" maxLength={12} value={searchFilters.extension || ''} onChange={event => void updateSearchFilters({ ...searchFilters, extension: event.target.value.replace(/^\./, '').toUpperCase() || undefined })} placeholder="e.g. PDF" /></label>
             </div>
+            {searchFilters.fileIds?.length ? <div className="selected-file-filter"><span>Searching within {searchFilters.fileIds.length} selected {searchFilters.fileIds.length === 1 ? 'file' : 'files'}.</span><button type="button" onClick={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })}>Remove file limit</button></div> : null}
           </section>}
-          {searchSubmittedQuery && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
+          {searchIntent.length > 0 && <div className="search-intent-note"><Sparkles size={14} /><span>Understood as: {searchIntent.join(' · ')}</span></div>}
+          {searchSubmittedQuery && !searchFilters.fileIds?.length && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
           <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} />
+          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} />
         </> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>

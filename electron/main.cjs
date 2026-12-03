@@ -83,6 +83,22 @@ async function callLocalApi(route, init) {
   return data
 }
 
+function appendSearchFilters(params, filters = {}) {
+  if (!filters || typeof filters !== 'object') return
+  if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) params.set('modified_after', filters.modifiedAfter)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) params.set('modified_before', filters.modifiedBefore)
+  for (const key of ['minSizeBytes', 'maxSizeBytes']) {
+    if (Number.isSafeInteger(filters[key]) && filters[key] >= 0) params.set(key === 'minSizeBytes' ? 'min_size' : 'max_size', String(filters[key]))
+  }
+  if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) params.set('extension', filters.extension.replace(/^\./, ''))
+  if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) {
+    for (const fileId of filters.fileIds) if (Number.isInteger(fileId) && fileId > 0) params.append('file_ids', String(fileId))
+  }
+}
+
 ipcMain.handle('recallx:check-api', async event => {
   assertTrustedSender(event)
   try { await callLocalApi('/api/health'); return true } catch { return false }
@@ -116,6 +132,14 @@ ipcMain.handle('recallx:create-collection', async (event, collection) => {
     query: collection.query.trim().slice(0, 300),
     sort: ['relevance', 'recent', 'name'].includes(collection.sort) ? collection.sort : 'relevance',
   }
+  const savedFilters = {}
+  if (collection.filters && typeof collection.filters === 'object') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(collection.filters.modifiedAfter || '')) savedFilters.modifiedAfter = collection.filters.modifiedAfter
+    if (/^\d{4}-\d{2}-\d{2}$/.test(collection.filters.modifiedBefore || '')) savedFilters.modifiedBefore = collection.filters.modifiedBefore
+    for (const key of ['minSizeBytes', 'maxSizeBytes']) if (Number.isSafeInteger(collection.filters[key]) && collection.filters[key] >= 0) savedFilters[key] = collection.filters[key]
+    if (typeof collection.filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(collection.filters.extension.replace(/^\./, ''))) savedFilters.extension = collection.filters.extension.replace(/^\./, '')
+  }
+  body.filters = savedFilters
   if (typeof collection.folderId === 'string' && /^[\da-f]{32}$/i.test(collection.folderId)) body.folder_id = collection.folderId
   if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(collection.category)) body.category = collection.category
   return callLocalApi('/api/collections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
@@ -131,11 +155,7 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
   const params = new URLSearchParams({ q: query })
-  if (filters && typeof filters === 'object') {
-    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
-    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
-    if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
-  }
+  appendSearchFilters(params, filters)
   return callLocalApi(`/api/search?${params.toString()}`)
 })
 
@@ -206,11 +226,7 @@ ipcMain.handle('recallx:semantic-search', async (event, query, filters = {}) => 
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
   const params = new URLSearchParams({ q: query })
-  if (filters && typeof filters === 'object') {
-    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
-    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
-    if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
-  }
+  appendSearchFilters(params, filters)
   return callLocalApi(`/api/semantic/search?${params.toString()}`)
 })
 
@@ -218,11 +234,7 @@ ipcMain.handle('recallx:hybrid-search', async (event, query, filters = {}) => {
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
   const params = new URLSearchParams({ q: query })
-  if (filters && typeof filters === 'object') {
-    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
-    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
-    if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
-  }
+  appendSearchFilters(params, filters)
   return callLocalApi(`/api/hybrid/search?${params.toString()}`)
 })
 
@@ -238,6 +250,12 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}) => 
   if (filters && typeof filters === 'object') {
     if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
     if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) body.category = filters.category
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) body.modified_after = filters.modifiedAfter
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) body.modified_before = filters.modifiedBefore
+    if (Number.isSafeInteger(filters.minSizeBytes) && filters.minSizeBytes >= 0) body.min_size = filters.minSizeBytes
+    if (Number.isSafeInteger(filters.maxSizeBytes) && filters.maxSizeBytes >= 0) body.max_size = filters.maxSizeBytes
+    if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) body.extension = filters.extension.replace(/^\./, '')
+    if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) body.file_ids = filters.fileIds.filter(fileId => Number.isInteger(fileId) && fileId > 0)
   }
   return callLocalApi('/api/answers', {
     method: 'POST',
