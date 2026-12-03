@@ -44,7 +44,8 @@
     "directories": { "output": "release" },
     "files": ["dist/**/*", "electron/**/*", "package.json"],
     "extraResources": [
-      { "from": "backend/dist/recallx-api", "to": "recallx-api", "filter": ["**/*"] }
+      { "from": "backend/dist/recallx-api", "to": "recallx-api", "filter": ["**/*"] },
+      { "from": "assets/recallx-icon.png", "to": "recallx-icon.png" }
     ],
     "win": {
       "icon": "assets/recallx.ico",

@@ -117,6 +117,11 @@ interface RecallXDesktopBridge {
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  openFile: (fileId: number) => Promise<boolean>
+  revealFile: (fileId: number) => Promise<boolean>
+  copyFilePath: (fileId: number) => Promise<boolean>
+  copyFileText: (fileId: number) => Promise<boolean>
+  onQuickSearchOpened: (callback: () => void) => () => void
   semanticSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   hybridSearch: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
   getSemanticStatus: () => Promise<RecallXSemanticStatus>

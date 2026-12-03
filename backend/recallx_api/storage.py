@@ -619,6 +619,13 @@ def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     return target, str(row["extension"]).casefold()
 
 
+def get_indexed_file_text(file_id: int, limit: int = 200_000) -> str | None:
+    """Return a bounded copy of extracted text for an explicitly requested local file."""
+    with _connect() as connection:
+        row = connection.execute("SELECT text_content FROM files WHERE id=?", (file_id,)).fetchone()
+    return str(row["text_content"])[:limit] if row is not None else None
+
+
 def set_semantic_state(
     model_name: str,
     status: str,

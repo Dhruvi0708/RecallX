@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
 import {
-  AlertCircle, ArrowRight, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Eye, FileArchive, FileCode2, FileImage,
-  FileSpreadsheet, FileText, Folder, FolderCheck, HardDrive, LockKeyhole, Moon, Plus, Search,
-  ShieldCheck, Sparkles, Sun, Trash2, X,
+  AlertCircle, ArrowRight, ArrowDown, ArrowUp, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Copy, CornerDownLeft,
+  Eye, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderCheck, FolderOpen, HardDrive,
+  History, LockKeyhole, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, Trash2, X,
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections'
@@ -138,7 +138,126 @@ function FileTypeIcon({ category }: { category: string }) {
   return <span className={`file-type-icon type-${category.toLowerCase()}`}><Icon size={17} /></span>
 }
 
+function QuickRecallOverlay() {
+  const inputRef = useRef<HTMLInputElement>(null)
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<RecallXSearchResult[]>([])
+  const [selected, setSelected] = useState(0)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => {
+    try { const value: unknown = JSON.parse(localStorage.getItem('recallx-quick-searches') || '[]'); return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 8) : [] } catch { return [] }
+  })
+  const [recentFiles, setRecentFiles] = useState<RecallXSearchResult[]>(() => {
+    try { const value: unknown = JSON.parse(localStorage.getItem('recallx-quick-files') || '[]'); return Array.isArray(value) ? value.slice(0, 6) as RecallXSearchResult[] : [] } catch { return [] }
+  })
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = localStorage.getItem('recallx-theme') === 'dark' ? 'dark' : 'light'
+    document.body.classList.add('quick-search-window')
+    inputRef.current?.focus()
+    const focus = () => { setQuery(''); setResults([]); setSelected(0); setError(''); window.setTimeout(() => inputRef.current?.focus(), 35) }
+    const unsubscribe = window.recallx?.onQuickSearchOpened(focus)
+    return () => { unsubscribe?.(); document.body.classList.remove('quick-search-window') }
+  }, [])
+
+  useEffect(() => {
+    const term = query.trim()
+    if (!term || !window.recallx) { setResults([]); setLoading(false); return }
+    let current = true
+    setLoading(true)
+    const timer = window.setTimeout(() => {
+      void window.recallx!.searchFiles(term, { sort: 'relevance' }).then(matches => {
+        if (!current) return
+        setResults(matches.slice(0, 10))
+        setSelected(0)
+        setError('')
+      }).catch(reason => {
+        if (current) setError(reason instanceof Error ? reason.message : 'Quick Recall could not search your library.')
+      }).finally(() => { if (current) setLoading(false) })
+    }, 140)
+    return () => { current = false; window.clearTimeout(timer) }
+  }, [query])
+
+  function rememberFile(file: RecallXSearchResult) {
+    setRecentFiles(previous => {
+      const next = [file, ...previous.filter(item => item.file_id !== file.file_id)].slice(0, 6)
+      localStorage.setItem('recallx-quick-files', JSON.stringify(next))
+      return next
+    })
+  }
+
+  function rememberQuery() {
+    const term = query.trim()
+    if (!term) return
+    setRecentSearches(previous => {
+      const next = [term, ...previous.filter(item => item.toLocaleLowerCase() !== term.toLocaleLowerCase())].slice(0, 8)
+      try { localStorage.setItem('recallx-quick-searches', JSON.stringify(next)) } catch {}
+      return next
+    })
+  }
+
+  async function openFile(file: RecallXSearchResult) {
+    if (!window.recallx) return
+    try { rememberQuery(); rememberFile(file); await window.recallx.openFile(file.file_id) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file could not be opened.') }
+  }
+
+  async function revealFile(file: RecallXSearchResult) {
+    if (!window.recallx) return
+    try { await window.recallx.revealFile(file.file_id) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The containing folder could not be opened.') }
+  }
+
+  async function copyAction(file: RecallXSearchResult, kind: 'path' | 'text') {
+    if (!window.recallx) return
+    try {
+      if (kind === 'path') await window.recallx.copyFilePath(file.file_id)
+      else await window.recallx.copyFileText(file.file_id)
+      setNotice(kind === 'path' ? 'File path copied' : 'Extracted text copied')
+      window.setTimeout(() => setNotice(''), 1800)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not copy that content.') }
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
+    const list = query.trim() ? results : recentFiles
+    if (event.key === 'Escape') { event.preventDefault(); window.close(); return }
+    if (event.key === 'ArrowDown' && list.length) { event.preventDefault(); setSelected(index => (index + 1) % list.length); return }
+    if (event.key === 'ArrowUp' && list.length) { event.preventDefault(); setSelected(index => (index - 1 + list.length) % list.length); return }
+    const current = list[selected]
+    if (current && event.key === 'Enter' && event.ctrlKey && event.shiftKey) { event.preventDefault(); void revealFile(current); return }
+    if (current && event.key.toLocaleLowerCase() === 'c' && event.ctrlKey && event.shiftKey) { event.preventDefault(); void copyAction(current, 'path'); return }
+    if (current && event.key.toLocaleLowerCase() === 'c' && event.ctrlKey && event.altKey) { event.preventDefault(); void copyAction(current, 'text'); return }
+    if (event.key === 'Enter' && !current && query.trim()) { event.preventDefault(); rememberQuery(); return }
+    if (current && event.key === 'Enter') { event.preventDefault(); void openFile(current) }
+  }
+
+  const visibleFiles = query.trim() ? results : recentFiles
+  return <main className="quick-recall" onKeyDown={handleKeyDown}>
+    <header className="quick-recall-header"><Brand /><span className="quick-private"><LockKeyhole size={13} /> PRIVATE SEARCH</span><button className="quick-close" onClick={() => window.close()} aria-label="Close Quick Recall"><X size={17} /></button></header>
+    <label className="quick-search-input"><Search size={21} /><input ref={inputRef} value={query} onChange={event => setQuery(event.target.value)} maxLength={300} placeholder="Search anything you remember…" autoComplete="off" /><kbd>ESC</kbd></label>
+    {error && <p className="quick-error" role="status">{error}</p>}
+    <section className="quick-results" aria-label={query.trim() ? 'Search results' : 'Recently opened files'}>
+      {loading ? <div className="quick-empty"><span className="progress-track"><span className="progress-fill" /></span><span>Looking through your local library…</span></div> : visibleFiles.length ? <>
+        <div className="quick-section-label">{query.trim() ? `${results.length} ${results.length === 1 ? 'MATCH' : 'MATCHES'}` : 'RECENTLY OPENED'}</div>
+        {visibleFiles.map((file, index) => <article className={`quick-result ${selected === index ? 'active' : ''}`} key={`${file.file_id}-${index}`} onMouseEnter={() => setSelected(index)}>
+          <button className="quick-result-open" onClick={() => void openFile(file)}><FileTypeIcon category={file.category} /><span className="quick-result-copy"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small><span className="quick-snippet">{file.snippet}</span></span><span className="quick-result-date">{formatDate(file.modified_at)}</span></button>
+          <div className="quick-result-actions"><button title="Show in folder · Ctrl+Shift+Enter" aria-label={`Show ${file.name} in folder`} onMouseDown={event => event.preventDefault()} onClick={() => void revealFile(file)}><FolderOpen size={15} /></button><button title="Copy file path · Ctrl+Shift+C" aria-label={`Copy path for ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'path')}><Copy size={14} /></button><button title="Copy extracted text · Ctrl+Alt+C" aria-label={`Copy text from ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'text')}><FileText size={14} /></button></div>
+        </article>)}
+      </> : query.trim() ? <div className="quick-empty"><Search size={22} /><strong>No matches found</strong><span>Try fewer words or a different detail you remember.</span></div> : <div className="quick-empty"><History size={22} /><strong>Your recent files appear here</strong><span>Search your library, then open a result to add it to Quick Recall.</span></div>}
+    </section>
+    {!query.trim() && recentSearches.length > 0 && <section className="quick-recent-searches"><span>RECENT SEARCHES</span><div>{recentSearches.slice(0, 5).map(term => <button key={term} onClick={() => { setQuery(term); inputRef.current?.focus() }}><History size={13} />{term}</button>)}</div></section>}
+    <footer className="quick-footer"><span><ArrowUp size={13} /><ArrowDown size={13} /> Navigate</span><span><CornerDownLeft size={13} /> Open</span><span><FolderOpen size={13} /> Reveal</span><span><Copy size={13} /> Copy</span><span className="quick-footer-notice">{notice || 'Your files stay on this device'}</span></footer>
+  </main>
+}
+
 function App() {
+  const quickSearch = new URLSearchParams(window.location.search).has('quick-search')
+  return quickSearch ? <QuickRecallOverlay /> : <MainApp />
+}
+
+function MainApp() {
   const [page, setPage] = useState<Page>('home')
   const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') === 'dark')
   const [serviceOnline, setServiceOnline] = useState(false)

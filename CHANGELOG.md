@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added Quick Recall, an always-on-top search window opened with `Ctrl+Shift+Space`, plus keyboard navigation, file open/reveal, path and text copy, local recents, and a system tray menu.
 - Added automatic incremental indexing for selected folders, including create, modify, delete, rename, and move events. A debounced SQLite queue survives restarts, retries failed events up to five times, and exposes local watcher health.
 - Added a knowledge timeline for browsing indexed files by last-modified date, with time range, folder, and file type filters.
 - Added locally persisted smart collections that save a search phrase and its folder, category, and sort filters.

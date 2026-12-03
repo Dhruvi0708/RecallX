@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
@@ -10,6 +10,10 @@ const dataDirectory = recallxDataDirectory()
 const apiTokenPath = path.join(dataDirectory, 'local-api.token')
 let apiToken = ''
 let apiProcess = null
+let mainWindow = null
+let quickSearchWindow = null
+let tray = null
+let isQuitting = false
 const selectedFolders = new Map()
 
 function apiHeaders(extra = {}) {
@@ -133,6 +137,41 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
     if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
   }
   return callLocalApi(`/api/search?${params.toString()}`)
+})
+
+async function indexedFileLocation(event, fileId) {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid file action.')
+  return callLocalApi(`/api/files/${fileId}/location`)
+}
+
+ipcMain.handle('recallx:open-file', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const error = await shell.openPath(filePath)
+  if (error) throw new Error(error)
+  quickSearchWindow?.hide()
+  return true
+})
+
+ipcMain.handle('recallx:reveal-file', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  shell.showItemInFolder(filePath)
+  quickSearchWindow?.hide()
+  return true
+})
+
+ipcMain.handle('recallx:copy-file-path', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  clipboard.writeText(filePath)
+  return true
+})
+
+ipcMain.handle('recallx:copy-file-text', async (event, fileId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid file action.')
+  const { text } = await callLocalApi(`/api/files/${fileId}/text`)
+  clipboard.writeText(typeof text === 'string' ? text : '')
+  return true
 })
 
 ipcMain.handle('recallx:semantic-search', async (event, query, filters = {}) => {
@@ -268,6 +307,13 @@ function createWindow() {
       sandbox: true,
     },
   })
+  mainWindow = window
+  window.on('close', event => {
+    if (!isQuitting) {
+      event.preventDefault()
+      window.hide()
+    }
+  })
 
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   window.webContents.on('will-navigate', (event, destination) => {
@@ -280,27 +326,101 @@ function createWindow() {
   } else {
     window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
   }
+  return window
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function showQuickSearch() {
+  if (!quickSearchWindow || quickSearchWindow.isDestroyed()) {
+    quickSearchWindow = new BrowserWindow({
+      width: 780,
+      height: 620,
+      minWidth: 580,
+      minHeight: 420,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: true,
+      resizable: true,
+      maximizable: false,
+      minimizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      title: 'RecallX Quick Recall',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    quickSearchWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    quickSearchWindow.webContents.on('will-navigate', (event, destination) => {
+      if (destination.startsWith('file://') || destination.startsWith('http://127.0.0.1:5173')) return
+      event.preventDefault()
+    })
+    if (process.argv.includes('--dev-server')) {
+      quickSearchWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173'}?quick-search=1`)
+    } else {
+      quickSearchWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query: { 'quick-search': '1' } })
+    }
+    quickSearchWindow.on('blur', () => {
+      if (quickSearchWindow && !quickSearchWindow.isDestroyed()) quickSearchWindow.hide()
+    })
+    quickSearchWindow.on('closed', () => { quickSearchWindow = null })
+  }
+  quickSearchWindow.show()
+  quickSearchWindow.focus()
+  const notify = () => {
+    if (quickSearchWindow && !quickSearchWindow.isDestroyed()) quickSearchWindow.webContents.send('recallx:quick-search-opened')
+  }
+  if (quickSearchWindow.webContents.isLoading()) quickSearchWindow.webContents.once('did-finish-load', notify)
+  else notify()
+}
+
+function createTray() {
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'recallx-icon.png')
+    : path.join(__dirname, '..', 'assets', 'recallx-icon.png')
+  const icon = nativeImage.createFromPath(iconPath)
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 }))
+  tray.setToolTip('RecallX — private file search')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Quick Recall', accelerator: 'CommandOrControl+Shift+Space', click: showQuickSearch },
+    { label: 'Open RecallX', click: showMainWindow },
+    { type: 'separator' },
+    { label: 'Quit RecallX', click: () => { isQuitting = true; app.quit() } },
+  ]))
+  tray.on('click', showMainWindow)
+  tray.on('double-click', showMainWindow)
 }
 
 app.whenReady().then(async () => {
   try {
     if (app.isPackaged) await startBundledApi()
     createWindow()
+    createTray()
+    globalShortcut.register('CommandOrControl+Shift+Space', showQuickSearch)
   } catch (error) {
     dialog.showErrorBox('RecallX could not start', error instanceof Error ? error.message : 'The local service could not start.')
     app.quit()
     return
   }
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-  })
+  app.on('activate', showMainWindow)
 })
 
 app.on('before-quit', () => {
+  isQuitting = true
+  globalShortcut.unregisterAll()
   if (apiProcess && apiProcess.exitCode === null) apiProcess.kill()
   if (apiToken) removeApiToken(apiToken)
 })
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit()
+  // RecallX stays available in the system tray until the user explicitly quits.
 })

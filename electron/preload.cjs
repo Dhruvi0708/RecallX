@@ -9,6 +9,15 @@ contextBridge.exposeInMainWorld('recallx', {
   createCollection: collection => ipcRenderer.invoke('recallx:create-collection', collection),
   deleteCollection: collectionId => ipcRenderer.invoke('recallx:delete-collection', collectionId),
   searchFiles: (query, filters) => ipcRenderer.invoke('recallx:search-files', query, filters),
+  openFile: fileId => ipcRenderer.invoke('recallx:open-file', fileId),
+  revealFile: fileId => ipcRenderer.invoke('recallx:reveal-file', fileId),
+  copyFilePath: fileId => ipcRenderer.invoke('recallx:copy-file-path', fileId),
+  copyFileText: fileId => ipcRenderer.invoke('recallx:copy-file-text', fileId),
+  onQuickSearchOpened: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('recallx:quick-search-opened', listener)
+    return () => ipcRenderer.removeListener('recallx:quick-search-opened', listener)
+  },
   semanticSearch: (query, filters) => ipcRenderer.invoke('recallx:semantic-search', query, filters),
   hybridSearch: (query, filters) => ipcRenderer.invoke('recallx:hybrid-search', query, filters),
   getAnswerStatus: () => ipcRenderer.invoke('recallx:answer-status'),

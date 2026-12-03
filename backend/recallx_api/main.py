@@ -24,7 +24,7 @@ from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
-    semantic_search as query_semantic_index, set_semantic_state, stage_files,
+    semantic_search as query_semantic_index, set_semantic_state, stage_files, get_indexed_file_text,
 )
 from recallx_api.watcher import watcher
 
@@ -556,3 +556,24 @@ def preview_indexed_image(file_id: int) -> FileResponse:
         return FileResponse(path, media_type=media_type)
     except (OSError, ValueError, RuntimeError) as error:
         raise HTTPException(status_code=404, detail="The indexed image could not be opened.") from error
+
+
+@app.get("/api/files/{file_id}/location", tags=["library"])
+def indexed_file_location(file_id: int) -> dict[str, str]:
+    """Return the verified path to Electron's main process for native open/reveal actions."""
+    try:
+        indexed = get_indexed_file_path(file_id)
+        if indexed is None:
+            raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
+        return {"path": str(indexed[0])}
+    except (OSError, ValueError, RuntimeError) as error:
+        raise HTTPException(status_code=404, detail="The indexed file could not be opened.") from error
+
+
+@app.get("/api/files/{file_id}/text", tags=["library"])
+def indexed_file_text(file_id: int) -> dict[str, object]:
+    """Return extracted text only when the user explicitly copies it from Quick Recall."""
+    content = get_indexed_file_text(file_id)
+    if content is None:
+        raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
+    return {"text": content, "truncated": len(content) >= 200_000}
