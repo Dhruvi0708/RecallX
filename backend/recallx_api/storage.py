@@ -194,6 +194,18 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE INDEX indexing_queue_ready ON indexing_queue(attempts, queued_at);
                 INSERT INTO schema_migrations(version, applied_at) VALUES (7, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 8:
+            connection.executescript("""
+                ALTER TABLE files ADD COLUMN page_texts_json TEXT NOT NULL DEFAULT '[]';
+                ALTER TABLE scan_staging ADD COLUMN page_texts_json TEXT NOT NULL DEFAULT '[]';
+                CREATE TABLE search_history (
+                    id INTEGER PRIMARY KEY,
+                    query TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                    searched_at TEXT NOT NULL
+                );
+                CREATE INDEX search_history_recent ON search_history(searched_at DESC);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -255,14 +267,15 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
             str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]), str(item.get("text_content", "")),
             json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")),
             item.get("image_hash"),
+            json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
         )
         for item in files
     ]
     with _connect() as connection:
         connection.executemany(
             "INSERT OR REPLACE INTO scan_staging "
-            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, page_texts_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
 
@@ -273,8 +286,8 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash) "
-            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json) "
+            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash, page_texts_json "
             "FROM scan_staging WHERE scan_id=?",
             (now, scan_id),
         )
@@ -374,16 +387,17 @@ def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
             (folder_id, str(item["relative_path"])),
         )
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(folder_id, relative_path) DO UPDATE SET name=excluded.name, extension=excluded.extension, "
             "category=excluded.category, size_bytes=excluded.size_bytes, modified_at=excluded.modified_at, "
-            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash",
+            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, page_texts_json=excluded.page_texts_json",
             (
                 folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
                 str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]),
                 str(item.get("text_content", "")), now,
                 json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"),
+                json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
             ),
         )
         connection.execute(
@@ -584,7 +598,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
     with _connect() as connection:
         select = (
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
-            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, "
+            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.page_texts_json, "
             "snippet(files_fts, 2, '[[', ']]', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
             "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
             f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?"
@@ -606,9 +620,84 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
             "ocr_lines": json.loads(row["ocr_lines_json"]),
             "fuzzy_match": fuzzy,
             "query_suggestion": suggestion if fuzzy else None,
+            "source_references": _source_references(
+                query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
+            ),
         }
         for row in rows
     ]
+
+
+def _source_references(query: str, text: str, page_texts: list[str]) -> list[str]:
+    terms = [term.casefold() for term in _WORD.findall(query) if term.upper() not in {"AND", "OR", "NOT"}]
+    if not terms:
+        return []
+    matches: list[tuple[int, str]] = []
+    if page_texts:
+        for page_number, page_text in enumerate(page_texts, 1):
+            paragraphs = [part.strip() for part in re.split(r"\n\s*\n", page_text) if part.strip()]
+            for paragraph_number, paragraph in enumerate(paragraphs, 1):
+                paragraph_terms = {term.casefold() for term in _WORD.findall(paragraph)}
+                score = sum(1 for term in terms if term in paragraph_terms)
+                if score:
+                    suffix = f" · paragraph {paragraph_number}" if len(paragraphs) > 1 else ""
+                    matches.append((score, f"Page {page_number}{suffix}"))
+    else:
+        paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
+        for paragraph_number, paragraph in enumerate(paragraphs, 1):
+            paragraph_terms = {term.casefold() for term in _WORD.findall(paragraph)}
+            score = sum(1 for term in terms if term in paragraph_terms)
+            if score:
+                matches.append((score, f"Paragraph {paragraph_number}"))
+    matches.sort(key=lambda item: (-item[0], item[1]))
+    return list(dict.fromkeys(label for _, label in matches[:3]))
+
+
+def search_suggestions(prefix: str, limit: int = 8) -> list[str]:
+    token = _WORD.findall(prefix)
+    if not token or len(token[-1]) < 2:
+        return []
+    value = token[-1].casefold()
+    with _connect() as connection:
+        connection.execute("CREATE VIRTUAL TABLE IF NOT EXISTS files_fts_vocab USING fts5vocab(files_fts, 'row')")
+        rows = connection.execute(
+            "SELECT term, cnt FROM files_fts_vocab WHERE term LIKE ? ORDER BY cnt DESC, term LIMIT ?",
+            (value + "%", max(1, min(limit, 12))),
+        ).fetchall()
+    return [str(row["term"]) for row in rows]
+
+
+def record_search_history(query: str) -> None:
+    cleaned = query.strip()[:300]
+    if not cleaned:
+        return
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO search_history(query, searched_at) VALUES (?, ?) "
+            "ON CONFLICT(query) DO UPDATE SET searched_at=excluded.searched_at",
+            (cleaned, _utc_now()),
+        )
+        connection.execute("DELETE FROM search_history WHERE id NOT IN (SELECT id FROM search_history ORDER BY searched_at DESC LIMIT 50)")
+
+
+def list_search_history(limit: int = 20) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT id, query, searched_at FROM search_history ORDER BY searched_at DESC LIMIT ?",
+            (max(1, min(limit, 50)),),
+        ).fetchall()
+    return [{"id": int(row["id"]), "query": str(row["query"]), "searched_at": str(row["searched_at"])} for row in rows]
+
+
+def delete_search_history_item(history_id: int) -> bool:
+    with _connect() as connection:
+        cursor = connection.execute("DELETE FROM search_history WHERE id=?", (history_id,))
+    return cursor.rowcount > 0
+
+
+def clear_search_history() -> None:
+    with _connect() as connection:
+        connection.execute("DELETE FROM search_history")
 
 
 def timeline_files(period: str = "all", folder_id: str | None = None, category: str | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, object]]:
@@ -833,7 +922,7 @@ def semantic_search(
     with _connect() as connection:
         cursor = connection.execute(
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
-            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, c.passage, c.dimensions, c.embedding "
+                        "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.page_texts_json, c.passage, c.dimensions, c.embedding "
             "FROM semantic_chunks c JOIN files f ON f.id=c.file_id JOIN folders ON folders.id=f.folder_id WHERE "
             + " AND ".join(conditions),
             params,
@@ -861,6 +950,9 @@ def semantic_search(
                         "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
                         "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
                         "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
+                        "source_references": _source_references(
+                            str(row["passage"]), str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
+                        ),
                     }
     return sorted(best.values(), key=lambda item: float(item["score"]), reverse=True)[: max(1, min(limit, 100))]
 

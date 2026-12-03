@@ -99,7 +99,7 @@ function AnswerPanel({ answer, loading, query }: { answer: RecallXAnswer | null;
     <div className="answer-heading"><span className="answer-sparkle"><Sparkles size={18} /></span><div><p className="section-kicker">PRIVATE AI ANSWER</p><h2>{loading ? 'Looking through your files…' : 'Here’s what I found'}</h2></div><span className="answer-local-pill"><LockKeyhole size={13} /> LOCAL MODEL</span></div>
     {loading ? <div className="answer-loading"><span className="progress-track"><span className="progress-fill" /></span><span>Reading the best passages for “{query}”</span></div> : answer && <>
       <p className="answer-text">{answer.answer}</p>
-      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><strong>{source.name}</strong><small>{source.folder_name} · {source.relative_path}</small><blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
+      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><strong>{source.name}</strong><small>{source.folder_name} · {source.relative_path}</small>{source.source_references?.length ? <small className="answer-source-reference">{source.source_references.join(' · ')}</small> : null}<blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
       <p className="answer-footnote">Generated on this device with {answer.model_name}. Your passages were not sent to a cloud AI service.</p>
     </>}
   </section>
@@ -117,7 +117,7 @@ function SearchResults({ results, loading, query, onPreview, previewingFileId }:
     <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results[0]?.fuzzy_match ? <>No exact match for <strong className="query-highlight">“{query}”</strong>. Closest indexed terms: <strong className="query-highlight">{results[0].query_suggestion}</strong>.</> : <>Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</>}</p></div><span className="file-count-pill">On this device</span></div>
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p><blockquote>{renderMatchedSnippet(result.snippet)}</blockquote></div>
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote></div>
       {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
@@ -274,6 +274,10 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
+  const [searchSuggestions, setSearchSuggestions] = useState<string[]>([])
+  const [searchHistory, setSearchHistory] = useState<RecallXSearchHistoryItem[]>([])
+  const [showSearchSuggestions, setShowSearchSuggestions] = useState(false)
+  const [activeSearchOption, setActiveSearchOption] = useState(-1)
   const [searchFilters, setSearchFilters] = useState<RecallXSearchFilters>({ sort: 'relevance' })
   const [searchMode, setSearchMode] = useState<'keyword' | 'semantic' | 'hybrid'>('keyword')
   const [semanticStatus, setSemanticStatus] = useState<RecallXSemanticStatus>({ model_name: 'BAAI/bge-small-en-v1.5', status: 'disabled', indexed_files: 0, total_files: 0, passage_count: 0, error: null })
@@ -311,12 +315,13 @@ function MainApp() {
         setServiceOnline(value)
         if (!value) return
         try {
-          const [saved, semantic, localAnswer, savedCollections] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections()])
+          const [saved, semantic, localAnswer, savedCollections, history] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections(), window.recallx!.getSearchHistory()])
           if (alive) {
             setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching })))
             setSemanticStatus(semantic)
             setAnswerStatus(localAnswer)
             setCollections(savedCollections)
+            setSearchHistory(history)
           }
         } catch {
           if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
@@ -325,6 +330,19 @@ function MainApp() {
     }
     return () => { alive = false }
   }, [])
+
+  useEffect(() => {
+    const query = searchQuery.trim()
+    if (!showSearchSuggestions || !window.recallx || !/[\p{L}\p{N}_]{2,}$/u.test(query)) {
+      setSearchSuggestions([])
+      return
+    }
+    let alive = true
+    const timer = window.setTimeout(() => {
+      void window.recallx!.getSearchSuggestions(query).then(items => { if (alive) setSearchSuggestions(items) }).catch(() => { if (alive) setSearchSuggestions([]) })
+    }, 160)
+    return () => { alive = false; window.clearTimeout(timer) }
+  }, [searchQuery, showSearchSuggestions])
 
   useEffect(() => {
     if (!scanId || !window.recallx) return
@@ -390,6 +408,22 @@ function MainApp() {
     }
     return [...groups.entries()]
   }, [timelineFiles])
+  const searchPrefix = searchQuery.match(/[\p{L}\p{N}_]+$/u)?.[0] || ''
+  const searchOptions = [
+    ...searchSuggestions.map(term => ({ kind: 'suggestion' as const, query: searchQuery.slice(0, searchQuery.length - searchPrefix.length) + term, id: `suggestion-${term}` })),
+    ...searchHistory.filter(item => !searchSuggestions.some(term => (searchQuery.slice(0, searchQuery.length - searchPrefix.length) + term).toLocaleLowerCase() === item.query.toLocaleLowerCase())).map(item => ({ kind: 'history' as const, query: item.query, id: `history-${item.id}` })),
+  ]
+
+  function handleSearchInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === 'Escape') { setShowSearchSuggestions(false); setActiveSearchOption(-1); return }
+    if (event.key === 'ArrowDown' && searchOptions.length) {
+      event.preventDefault(); setShowSearchSuggestions(true); setActiveSearchOption(index => (index + 1) % searchOptions.length)
+    } else if (event.key === 'ArrowUp' && searchOptions.length) {
+      event.preventDefault(); setShowSearchSuggestions(true); setActiveSearchOption(index => index <= 0 ? searchOptions.length - 1 : index - 1)
+    } else if (event.key === 'Enter' && showSearchSuggestions && activeSearchOption >= 0 && searchOptions[activeSearchOption]) {
+      event.preventDefault(); void executeSearch(searchOptions[activeSearchOption].query)
+    }
+  }
 
   async function chooseFolder() {
     setError('')
@@ -424,11 +458,12 @@ function MainApp() {
     }
   }
 
-  async function submitSearch(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const query = searchQuery.trim()
+  async function executeSearch(searchText: string) {
+    const query = searchText.trim()
     setPage('search')
+    setShowSearchSuggestions(false)
     setError('')
+    setSearchQuery(query)
     setSearchSubmittedQuery(query)
     setAnswer(null)
     if (!query) {
@@ -439,10 +474,32 @@ function MainApp() {
       setError('Search is available in the RecallX desktop app.')
       return
     }
+    void window.recallx.recordSearchHistory(query).then(setSearchHistory).catch(() => {})
     setSearchLoading(true)
     try { setSearchResults(await runSearch(query, searchFilters, searchMode)) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
     finally { setSearchLoading(false) }
+  }
+
+  async function submitSearch(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    await executeSearch(searchQuery)
+  }
+
+  async function deleteSearchHistoryItem(id: number) {
+    if (!window.recallx) return
+    try {
+      await window.recallx.deleteSearchHistory(id)
+      setSearchHistory(current => current.filter(item => item.id !== id))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not remove that recent search.') }
+  }
+
+  async function clearSearchHistory() {
+    if (!window.recallx) return
+    try {
+      await window.recallx.clearSearchHistory()
+      setSearchHistory([])
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not clear recent searches.') }
   }
 
   async function updateSearchFilters(next: RecallXSearchFilters) {
@@ -625,7 +682,13 @@ function MainApp() {
           <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
-          <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSubmittedQuery(''); setSearchResults([]); setAnswer(null) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+          <div className="search-composer" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowSearchSuggestions(false) }}>
+            <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" role="combobox" aria-autocomplete="list" aria-expanded={showSearchSuggestions && searchOptions.length > 0} aria-controls="search-suggestion-list" aria-activedescendant={activeSearchOption >= 0 ? searchOptions[activeSearchOption]?.id : undefined} onFocus={() => setShowSearchSuggestions(true)} onKeyDown={handleSearchInputKeyDown} value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSuggestions([]); setShowSearchSuggestions(true); setActiveSearchOption(-1); setSearchSubmittedQuery(''); setSearchResults([]); setAnswer(null) }} placeholder="Try “deadlocks in multithreaded code”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+            {showSearchSuggestions && searchOptions.length > 0 && <div className="search-suggestion-panel" id="search-suggestion-list" role="listbox" aria-label="Search suggestions and recent searches">
+              {searchSuggestions.length > 0 && <div className="search-suggestion-group"><span className="search-suggestion-heading">SUGGESTED TERMS</span>{searchSuggestions.map(term => { const optionIndex = searchOptions.findIndex(option => option.id === `suggestion-${term}`); const value = searchQuery.slice(0, searchQuery.length - searchPrefix.length) + term; return <button id={`suggestion-${term}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" key={term} onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(value)}><Search size={14} /><span>{value}</span><small>Search</small></button> })}</div>}
+              {searchHistory.length > 0 && <div className="search-suggestion-group"><div className="search-suggestion-history-heading"><span className="search-suggestion-heading">RECENT SEARCHES · STORED ON THIS DEVICE</span><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => void clearSearchHistory()}>Clear</button></div>{searchHistory.map(item => { const optionIndex = searchOptions.findIndex(option => option.id === `history-${item.id}`); return <div className="search-history-option-row" key={item.id}><button id={`history-${item.id}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(item.query)}><History size={14} /><span>{item.query}</span><small>{formatDate(item.searched_at)}</small></button><button type="button" className="search-history-remove" title="Remove this search" aria-label={`Remove ${item.query} from search history`} onMouseDown={event => event.preventDefault()} onClick={() => void deleteSearchHistoryItem(item.id)}><X size={13} /></button></div> })}</div>}
+            </div>}
+          </div>
           <p className="search-syntax-hint">{searchMode === 'semantic' ? 'Switch to Keywords to use precise search rules.' : 'In keyword search, use'} {searchMode !== 'semantic' && <><kbd>"exact phrase"</kbd>, <kbd>AND</kbd>, <kbd>OR</kbd>, <kbd>NOT</kbd>, or groups like <kbd>(invoice OR receipt) NOT draft</kbd>.</>}</p>
           <section className={`local-ai-card local-ai-${answerStatus.status}`} aria-live="polite"><span className="local-ai-icon"><BrainCircuit size={18} /></span><div className="local-ai-copy"><strong>{answerStatus.status === 'ready' ? 'Private AI answers are ready' : answerStatus.status === 'model_missing' ? 'Download your local answer model' : 'Set up private AI answers'}</strong><p>{answerStatus.status === 'ready' ? `Using ${answerStatus.model_name}. Questions and file passages stay on this computer.` : answerStatus.status === 'model_missing' ? `Ollama is running. Pull the ${answerStatus.model_name} model below to enable answers.` : 'Install Ollama and a small local model. RecallX sends no document text to a cloud AI service.'}</p>{answerStatus.status !== 'ready' && <code>ollama pull {answerStatus.model_name}</code>}</div>{answerStatus.status === 'ready' ? <span className="local-ai-ready"><Check size={14} /> Ready</span> : <div className="local-ai-actions"><a className="ollama-download-link" href="https://ollama.com/download/windows" target="_blank" rel="noreferrer">Get Ollama</a><button className="semantic-action" type="button" onClick={() => void refreshAnswerStatus()}>Check again</button></div>}</section>
           <div className="search-mode-row"><span className="mode-label">SEARCH MODE</span><div className="search-mode-switch" role="group" aria-label="Search mode"><button type="button" className={searchMode === 'hybrid' ? 'selected' : ''} aria-pressed={searchMode === 'hybrid'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Combine exact matches with meaning matches' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('hybrid')}><Sparkles size={14} />Hybrid</button><button type="button" className={searchMode === 'keyword' ? 'selected' : ''} aria-pressed={searchMode === 'keyword'} onClick={() => void updateSearchMode('keyword')}>Keywords</button><button type="button" className={searchMode === 'semantic' ? 'selected' : ''} aria-pressed={searchMode === 'semantic'} disabled={semanticStatus.status !== 'ready'} title={semanticStatus.status === 'ready' ? 'Find passages by meaning' : 'Build the local meaning index first'} onClick={() => void updateSearchMode('semantic')}><BrainCircuit size={15} />Meaning</button></div><span className="mode-note">{searchMode === 'hybrid' ? 'Best of both: exact words and related ideas.' : searchMode === 'semantic' ? 'Find related ideas, even when the words differ.' : 'Exact words, phrases, and prefixes.'}</span></div>

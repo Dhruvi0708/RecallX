@@ -56,13 +56,13 @@ def _ocr_image(image, width: int, height: int, page_number: int | None = None) -
     return "\n".join(str(line["text"]) for line in lines), lines
 
 
-def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
-    """Extract document text and OCR lines locally; boxes are normalized to 0–1."""
+def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], list[str]]:
+    """Extract searchable text, OCR lines, and page text while staying local."""
     try:
         if path.stat().st_size > MAX_TEXT_BYTES:
-            return "", []
+            return "", [], []
     except OSError:
-        return "", []
+        return "", [], []
 
     extension = path.suffix.casefold()
     if extension in IMAGE_EXTENSIONS:
@@ -70,11 +70,12 @@ def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
 
         image = cv2.imread(str(path), cv2.IMREAD_COLOR)
         if image is None:
-            return "", []
+            return "", [], []
         height, width = image.shape[:2]
         if width * height > MAX_IMAGE_PIXELS:
-            return "", []
-        return _ocr_image(image, width, height)
+            return "", [], []
+        text, lines = _ocr_image(image, width, height)
+        return text, lines, []
 
     if extension == ".pdf":
         import cv2
@@ -83,6 +84,7 @@ def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
 
         with pymupdf.open(path) as document:
             texts: list[str] = []
+            page_texts: list[str] = []
             ocr_lines: list[dict[str, object]] = []
             total = 0
             for page in document:
@@ -90,6 +92,7 @@ def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
                 if not page_text:
                     if page.rect.width * page.rect.height * (160 / 72) ** 2 > MAX_IMAGE_PIXELS:
                         texts.append("")
+                        page_texts.append("")
                         continue
                     pixmap = page.get_pixmap(dpi=160, alpha=False)
                     rgb = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, pixmap.n)
@@ -97,12 +100,19 @@ def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
                     page_text, lines = _ocr_image(image, pixmap.width, pixmap.height, page.number + 1)
                     ocr_lines.extend(lines[: max(0, MAX_OCR_LINES - len(ocr_lines))])
                 texts.append(page_text)
+                page_texts.append(page_text)
                 total += len(page_text)
                 if total >= MAX_EXTRACTED_CHARACTERS:
                     break
-            return _limit("\n".join(texts)), ocr_lines
+            return _limit("\n".join(texts)), ocr_lines, page_texts
 
-    return extract_text(path), []
+    return extract_text(path), [], []
+
+
+def extract_content(path: Path) -> tuple[str, list[dict[str, object]]]:
+    """Backward-compatible text and OCR extraction interface."""
+    text, lines, _ = extract_content_details(path)
+    return text, lines
 
 
 def _limit(text: str) -> str:

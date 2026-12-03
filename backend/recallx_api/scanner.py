@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from recallx_api.text_extraction import extract_content
+from recallx_api.text_extraction import extract_content_details
 from recallx_api.visual_search import perceptual_hash
 
 SUPPORTED_TYPES = {
@@ -89,12 +89,13 @@ def scan_folder(
                         "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
                     }
                     try:
-                        text_content, ocr_lines = extract_content(Path(entry.path))
+                        text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
                         extraction_error = False
                     except Exception:
-                        text_content, ocr_lines, extraction_error = "", [], True
+                        text_content, ocr_lines, page_texts, extraction_error = "", [], [], True
                     metadata["text_content"] = text_content
                     metadata["ocr_lines"] = ocr_lines
+                    metadata["page_texts"] = page_texts
                     if category == "Image":
                         try:
                             metadata["image_hash"] = perceptual_hash(Path(entry.path))
@@ -103,7 +104,7 @@ def scan_folder(
                     if extraction_error:
                         errors_count += 1
                     batch.append(metadata)
-                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash"}})
+                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts"}})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
                     if len(batch) >= 100:
@@ -147,9 +148,9 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
             return None
         details = resolved_path.stat()
         try:
-            text_content, ocr_lines = extract_content(resolved_path)
+            text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
         except Exception:
-            text_content, ocr_lines = "", []
+            text_content, ocr_lines, page_texts = "", [], []
         item: dict[str, object] = {
             "name": resolved_path.name,
             "relative_path": str(resolved_path.relative_to(resolved_root)),
@@ -159,6 +160,7 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
             "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
             "text_content": text_content,
             "ocr_lines": ocr_lines,
+            "page_texts": page_texts,
         }
         if category == "Image":
             item["image_hash"] = perceptual_hash(resolved_path)

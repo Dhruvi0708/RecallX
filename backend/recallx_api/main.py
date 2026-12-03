@@ -25,6 +25,7 @@ from recallx_api.storage import (
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files, get_indexed_file_text,
+    search_suggestions, record_search_history, list_search_history, delete_search_history_item, clear_search_history,
 )
 from recallx_api.watcher import watcher
 
@@ -68,6 +69,10 @@ class SmartCollectionRequest(BaseModel):
     folder_id: str | None = Field(default=None, max_length=64)
     category: str | None = Field(default=None, max_length=32)
     sort: str = Field(default="relevance", max_length=16)
+
+
+class SearchHistoryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
 
 
 @dataclass
@@ -282,6 +287,37 @@ def search_library(q: str, folder_id: str | None = None, category: str | None = 
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
 
 
+@app.get("/api/search/suggestions", tags=["search"])
+def search_query_suggestions(q: str) -> list[str]:
+    if len(q) > 300:
+        raise HTTPException(status_code=422, detail="Search suggestions require 300 characters or fewer.")
+    return search_suggestions(q)
+
+
+@app.get("/api/search/history", tags=["search"])
+def get_search_history() -> list[dict[str, object]]:
+    return list_search_history()
+
+
+@app.post("/api/search/history", tags=["search"])
+def save_search_history(request: SearchHistoryRequest) -> list[dict[str, object]]:
+    record_search_history(request.query)
+    return list_search_history()
+
+
+@app.delete("/api/search/history", tags=["search"])
+def remove_all_search_history() -> dict[str, bool]:
+    clear_search_history()
+    return {"cleared": True}
+
+
+@app.delete("/api/search/history/{history_id}", tags=["search"])
+def remove_search_history_entry(history_id: int) -> dict[str, bool]:
+    if history_id < 1 or not delete_search_history_item(history_id):
+        raise HTTPException(status_code=404, detail="Search history item not found.")
+    return {"deleted": True}
+
+
 @app.get("/api/timeline", tags=["timeline"])
 def knowledge_timeline(period: str = "all", folder_id: str | None = None, category: str | None = None, offset: int = 0) -> list[dict[str, object]]:
     """Browse indexed files by their last modified date."""
@@ -464,6 +500,7 @@ def answer_from_library(request: AnswerRequest) -> dict[str, object]:
             "relative_path": str(item["relative_path"]),
             "snippet": str(item["snippet"])[:2200],
             "match_type": str(item.get("match_type", "keyword")),
+            "source_references": item.get("source_references", []),
         }
         for index, item in enumerate(evidence, start=1)
     ]

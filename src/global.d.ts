@@ -47,6 +47,7 @@ interface RecallXSearchResult extends RecallXScanFile {
   visual_distance?: number
   fuzzy_match?: boolean
   query_suggestion?: string | null
+  source_references?: string[]
 }
 
 interface RecallXSearchFilters {
@@ -84,6 +85,13 @@ interface RecallXAnswerSource {
   relative_path: string
   snippet: string
   match_type: string
+  source_references?: string[]
+}
+
+interface RecallXSearchHistoryItem {
+  id: number
+  query: string
+  searched_at: string
 }
 
 interface RecallXAnswer {
@@ -119,6 +127,11 @@ interface RecallXDesktopBridge {
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  getSearchSuggestions: (query: string) => Promise<string[]>
+  getSearchHistory: () => Promise<RecallXSearchHistoryItem[]>
+  recordSearchHistory: (query: string) => Promise<RecallXSearchHistoryItem[]>
+  deleteSearchHistory: (id: number) => Promise<{ deleted: boolean }>
+  clearSearchHistory: () => Promise<{ cleared: boolean }>
   openFile: (fileId: number) => Promise<boolean>
   revealFile: (fileId: number) => Promise<boolean>
   copyFilePath: (fileId: number) => Promise<boolean>

@@ -139,6 +139,34 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   return callLocalApi(`/api/search?${params.toString()}`)
 })
 
+ipcMain.handle('recallx:search-suggestions', async (event, query) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  return callLocalApi(`/api/search/suggestions?q=${encodeURIComponent(query)}`)
+})
+
+ipcMain.handle('recallx:search-history', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/search/history')
+})
+
+ipcMain.handle('recallx:record-search-history', async (event, query) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  return callLocalApi('/api/search/history', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }) })
+})
+
+ipcMain.handle('recallx:delete-search-history', async (event, historyId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(historyId) || historyId < 1) throw new Error('Invalid search history item.')
+  return callLocalApi(`/api/search/history/${historyId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:clear-search-history', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/search/history', { method: 'DELETE' })
+})
+
 async function indexedFileLocation(event, fileId) {
   assertTrustedSender(event)
   if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid file action.')

@@ -217,6 +217,21 @@ body.quick-search-window #root { height:100%; padding:10px }
 .library-search .answer-button { display:flex; flex:none; align-items:center; justify-content:center; gap:7px; min-width:132px; min-height:42px; padding:0 13px; border:1px solid var(--line); border-radius:8px; background:var(--surface-raised); color:var(--leaf-ink); font:inherit; font-size:11px; font-weight:650; cursor:pointer }
 .library-search .answer-button:hover:not(:disabled) { border-color:var(--leaf); background:var(--surface-soft) }
 .library-search .answer-button:disabled { cursor:not-allowed; opacity:.48 }
+.search-composer { position:relative; z-index:6; margin-bottom:0 }
+.search-suggestion-panel { position:absolute; top:calc(100% + 7px); right:0; left:0; max-height:340px; overflow:auto; padding:8px; border:1px solid var(--line); border-radius:11px; background:var(--surface); box-shadow:0 16px 38px rgba(25,35,25,.18) }
+.search-suggestion-group+.search-suggestion-group { margin-top:7px; padding-top:7px; border-top:1px solid var(--line) }
+.search-suggestion-heading { display:block; padding:5px 8px; color:var(--muted); font-size:9px; font-weight:750; letter-spacing:.7px }
+.search-suggestion-history-heading { display:flex; align-items:center; justify-content:space-between }
+.search-suggestion-history-heading button { margin-right:7px; border:0; background:transparent; color:var(--leaf-ink); font:inherit; font-size:10px; cursor:pointer }
+.search-suggestion-option { display:flex; width:100%; min-width:0; align-items:center; gap:9px; padding:8px; border:0; border-radius:7px; background:transparent; color:var(--body); text-align:left; cursor:pointer }
+.search-suggestion-option:hover,.search-suggestion-option[aria-selected="true"] { background:var(--surface-soft); color:var(--ink) }
+.search-suggestion-option svg { flex:none; color:var(--muted) }
+.search-suggestion-option span { flex:1; overflow:hidden; font-size:11px; text-overflow:ellipsis; white-space:nowrap }
+.search-suggestion-option small { flex:none; color:var(--muted); font-size:9px }
+.search-history-option-row { display:flex; align-items:center; gap:3px }
+.search-history-option-row .search-suggestion-option { flex:1; min-width:0 }
+.search-history-remove { display:grid; width:28px; height:28px; flex:none; place-items:center; border:0; border-radius:6px; background:transparent; color:var(--muted); cursor:pointer }
+.search-history-remove:hover { background:var(--surface-soft); color:var(--ink) }
 .local-ai-card { display:flex; align-items:center; gap:12px; margin:12px 0 14px; padding:13px 15px; border:1px solid var(--line); border-radius:11px; background:var(--surface); box-shadow:var(--shadow) }
 .local-ai-icon { width:34px; height:34px; display:grid; flex:none; place-items:center; border-radius:9px; background:var(--surface-soft); color:var(--leaf-ink) }
 .local-ai-copy { display:flex; flex:1; flex-direction:column; gap:5px; min-width:0 }
@@ -297,6 +312,8 @@ body.quick-search-window #root { height:100%; padding:10px }
 .search-result-title span { color:var(--muted); font-size:9px; font-weight:700; letter-spacing:.6px }
 .search-result-copy>p { margin:4px 0 8px; color:var(--muted); font-size:11px; overflow-wrap:anywhere }
 .search-result-copy blockquote { margin:0; padding:8px 10px; border-left:2px solid var(--leaf); border-radius:0 6px 6px 0; background:var(--surface-soft); color:var(--body); font-size:12px; line-height:1.5; overflow-wrap:anywhere }
+.source-reference-list { display:flex; align-items:center; gap:5px; margin:0 0 7px; color:var(--leaf-ink); font-size:10px; font-weight:650 }
+.answer-source-reference { display:block; margin-top:4px; color:var(--leaf-ink)!important; font-weight:650 }
 .search-result-copy mark { padding:1px 2px; border-radius:3px; background:color-mix(in srgb,var(--leaf) 28%,transparent); color:var(--ink); font-weight:700 }
 .search-syntax-hint { margin:-8px 0 17px 8px; color:var(--muted); font-size:11px; line-height:1.7 }
 .search-syntax-hint kbd { padding:2px 5px; border:1px solid var(--line); border-radius:4px; background:var(--surface); color:var(--body); font:inherit; font-size:10px }
