@@ -452,13 +452,70 @@ def indexing_queue_status() -> dict[str, int]:
 
 
 def _fts_expression(query: str) -> str:
-    cleaned = query.strip()
-    if len(cleaned) >= 2 and cleaned.startswith('"') and cleaned.endswith('"'):
-        phrase = " ".join(_WORD.findall(cleaned[1:-1]))
-        return f'"{phrase}"' if phrase else ""
-    terms = _WORD.findall(cleaned)
-    escaped_terms = [term.replace('"', "") for term in terms]
-    return " AND ".join(f'"{term}"*' for term in escaped_terms)
+    # Assemble only escaped, quoted user terms; raw text never enters MATCH.
+    lexemes = re.findall(r'"[^"]*(?:"|$)|[\w]+|[()]', query, re.UNICODE)
+    tokens: list[tuple[str, str]] = []
+    for lexeme in lexemes:
+        if lexeme.startswith('"'):
+            phrase = " ".join(_WORD.findall(lexeme[1:-1] if lexeme.endswith('"') else lexeme[1:]))
+            if phrase:
+                tokens.append(("operand", f'"{phrase}"'))
+        elif lexeme in {"(", ")"}:
+            tokens.append((lexeme, lexeme))
+        elif lexeme.upper() in {"AND", "OR", "NOT"}:
+            tokens.append(("operator", lexeme.upper()))
+        else:
+            tokens.append(("operand", f'"{lexeme}"*'))
+
+    if not tokens:
+        return ""
+    # Adjacent terms preserve the current all-words behavior.
+    expanded: list[tuple[str, str]] = []
+    for token in tokens:
+        if expanded and expanded[-1][0] in {"operand", ")"} and token[0] in {"operand", "("}:
+            expanded.append(("operator", "AND"))
+        expanded.append(token)
+
+    position = 0
+
+    def primary() -> str:
+        nonlocal position
+        if position >= len(expanded):
+            raise ValueError("Expected a search term")
+        kind, value = expanded[position]
+        if kind == "operand":
+            position += 1
+            return value
+        if kind == "(":
+            position += 1
+            nested = parse_or()
+            if position >= len(expanded) or expanded[position][0] != ")":
+                raise ValueError("Unclosed search group")
+            position += 1
+            return f"({nested})"
+        raise ValueError("Expected a search term")
+
+    def parse_and() -> str:
+        nonlocal position
+        expression = primary()
+        while position < len(expanded) and expanded[position] in {("operator", "AND"), ("operator", "NOT")}:
+            operator = expanded[position][1]
+            position += 1
+            expression += f" {operator} {primary()}"
+        return expression
+
+    def parse_or() -> str:
+        nonlocal position
+        expression = parse_and()
+        while position < len(expanded) and expanded[position] == ("operator", "OR"):
+            position += 1
+            expression += f" OR {parse_and()}"
+        return expression
+
+    expression = parse_or()
+    if position != len(expanded):
+        raise ValueError("Unexpected search operator")
+    return expression
 
 
 def search_files(query: str, folder_id: str | None = None, limit: int = 100, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
@@ -487,7 +544,7 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
         rows = connection.execute(
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
             "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, "
-            "snippet(files_fts, 2, '', '', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
+            "snippet(files_fts, 2, '[[', ']]', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
             "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
             f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?",
             params,
