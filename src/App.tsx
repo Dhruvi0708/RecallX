@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import {
   AlertCircle, ArrowRight, ArrowDown, ArrowUp, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Copy, CornerDownLeft,
   Eye, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderCheck, FolderOpen, HardDrive,
-  History, LockKeyhole, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X,
+  History, LockKeyhole, Moon, Plus, Search, Settings2, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X,
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections'
@@ -396,6 +396,10 @@ function App() {
 function MainApp() {
   const [page, setPage] = useState<Page>('home')
   const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') === 'dark')
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [preferences, setPreferences] = useState<RecallXPreferences>({ quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false })
+  const [savingPreferences, setSavingPreferences] = useState(false)
+  const [preferencesError, setPreferencesError] = useState('')
   const [serviceOnline, setServiceOnline] = useState(false)
   const [indexingStatus, setIndexingStatus] = useState<RecallXIndexingStatus | null>(null)
   const [folders, setFolders] = useState<FolderItem[]>([])
@@ -466,6 +470,11 @@ function MainApp() {
       })
     }
     return () => { alive = false }
+  }, [])
+
+  useEffect(() => {
+    if (!window.recallx) return
+    void window.recallx.getPreferences().then(setPreferences).catch(() => {})
   }, [])
 
   useEffect(() => {
@@ -802,6 +811,16 @@ function MainApp() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Your search feedback could not be saved.') }
   }
 
+  async function saveAppPreferences(event: FormEvent) {
+    event.preventDefault()
+    if (!window.recallx) return
+    setSavingPreferences(true)
+    setPreferencesError('')
+    try { setPreferences(await window.recallx.savePreferences(preferences)); setSettingsOpen(false) }
+    catch (reason) { setPreferencesError(reason instanceof Error ? reason.message : 'Preferences could not be saved.') }
+    finally { setSavingPreferences(false) }
+  }
+
   async function findSimilarImages() {
     if (!window.recallx || !imagePreview) return
     setSimilarLoading(true)
@@ -843,7 +862,7 @@ function MainApp() {
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
+      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><button className="theme-button" onClick={() => { setPreferencesError(''); setSettingsOpen(true) }}><Settings2 size={17} /><span>Preferences</span></button><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 9 · YOUR KNOWLEDGE, ORGANIZED</span></section>
@@ -917,6 +936,7 @@ function MainApp() {
     </main>
     {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} similarResults={similarResults} similarLoading={similarLoading} similarSearched={similarSearched} similarError={similarError} onFindSimilar={() => void findSimilarImages()} onOpenSimilar={result => void openFilePreview(result)} />}
     {filePreview && <UniversalPreview result={filePreview.result} preview={filePreview.preview} query={searchSubmittedQuery} onClose={() => setFilePreview(null)} onCopy={() => void window.recallx?.copyFileText(filePreview.result.file_id)} />}
+    {settingsOpen && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}><form className="preferences-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title" onSubmit={event => void saveAppPreferences(event)}><header className="preview-header"><div><p className="section-kicker">MAKE RECALLX YOURS</p><h2 id="preferences-title">Quick Recall preferences</h2><p>Set how you open RecallX and start your workday.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close preferences"><X size={19} /></button></header><div className="preferences-fields"><label className="preferences-shortcut"><span>Global keyboard shortcut</span><input value={preferences.quickSearchShortcut} onChange={event => setPreferences(value => ({ ...value, quickSearchShortcut: event.target.value }))} maxLength={64} placeholder="CommandOrControl+Shift+Space" /><small>Use one to three modifiers, for example Control+Shift+Space.</small></label><label className="preferences-login"><input type="checkbox" checked={preferences.launchAtLogin} onChange={event => setPreferences(value => ({ ...value, launchAtLogin: event.target.checked }))} /><span><strong>Launch RecallX when I sign in</strong><small>RecallX stays in the system tray so Quick Recall is ready.</small></span></label>{preferencesError && <p className="preferences-error" role="alert">{preferencesError}</p>}</div><footer className="preferences-actions"><button className="clear-filters" type="button" onClick={() => setSettingsOpen(false)}>Cancel</button><button className="primary-button compact" type="submit" disabled={savingPreferences}>{savingPreferences ? 'Saving…' : 'Save preferences'}</button></footer></form></div>}
   </div>
 }
 

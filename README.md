@@ -6,6 +6,7 @@ RecallX is a local-first desktop app that helps people find information across t
 
 - Choose folders from the native Electron folder picker. Completed indexes persist across restarts.
 - Open Quick Recall from anywhere with `Ctrl+Shift+Space`. Search as you type, move through matches with the arrow keys, open a file with Enter, reveal it in Explorer, and copy its path or extracted text. Recent searches and opened files stay in this Windows user profile. RecallX stays available from the system tray until you choose Quit.
+- Change the Quick Recall shortcut and optionally launch RecallX when you sign in from Preferences.
 - Keep selected folders up to date with local file-system monitoring. New and changed supported files are indexed incrementally; deleted and moved files are removed from their old paths. The persistent, debounced work queue resumes after an app restart, and indexing failures are retried automatically.
 - Exclude private or noisy content by adding a `.recallxignore` text file to a selected folder. Put one glob pattern per line (for example `Personal/**`, `*.tmp`, or `node_modules/`); comments can start with `#`. The exclusions are applied during scans, background updates, and startup reconciliation.
 - Preview indexed PDFs by page, view extracted text from Office documents, spreadsheets, Markdown and code, zoom images, and play supported audio/video files directly in RecallX. Quick Recall also has a preview action.

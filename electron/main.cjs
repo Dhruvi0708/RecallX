@@ -8,12 +8,14 @@ const { recallxDataDirectory } = require('./app-data.cjs')
 const apiUrl = 'http://127.0.0.1:8765'
 const dataDirectory = recallxDataDirectory()
 const apiTokenPath = path.join(dataDirectory, 'local-api.token')
+const preferencesPath = path.join(dataDirectory, 'preferences.json')
 let apiToken = ''
 let apiProcess = null
 let mainWindow = null
 let quickSearchWindow = null
 let tray = null
 let isQuitting = false
+let quickSearchShortcut = 'CommandOrControl+Shift+Space'
 const selectedFolders = new Map()
 
 function apiHeaders(extra = {}) {
@@ -28,6 +30,23 @@ function removeApiToken(token) {
   try {
     if (fs.readFileSync(apiTokenPath, 'utf8') === token) fs.unlinkSync(apiTokenPath)
   } catch {}
+}
+
+function readPreferences() {
+  try {
+    const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'))
+    return {
+      quickSearchShortcut: typeof value.quickSearchShortcut === 'string' ? value.quickSearchShortcut : 'CommandOrControl+Shift+Space',
+      launchAtLogin: Boolean(value.launchAtLogin),
+    }
+  } catch { return { quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false } }
+}
+
+function writePreferences(value) {
+  fs.mkdirSync(dataDirectory, { recursive: true })
+  const temporaryPath = `${preferencesPath}.tmp`
+  fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 })
+  fs.renameSync(temporaryPath, preferencesPath)
 }
 
 async function startBundledApi() {
@@ -112,6 +131,31 @@ ipcMain.handle('recallx:list-folders', async event => {
 ipcMain.handle('recallx:indexing-status', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/indexing/status')
+})
+
+ipcMain.handle('recallx:get-preferences', async event => {
+  assertTrustedSender(event)
+  const preferences = readPreferences()
+  return { ...preferences, launchAtLogin: app.getLoginItemSettings().openAtLogin }
+})
+
+ipcMain.handle('recallx:save-preferences', async (event, input) => {
+  assertTrustedSender(event)
+  const previous = readPreferences()
+  const shortcut = typeof input?.quickSearchShortcut === 'string' ? input.quickSearchShortcut.trim() : previous.quickSearchShortcut
+  const shortcutPattern = /^(?:(?:CommandOrControl|Control|Alt|Shift|Super)\+){1,3}(?:[A-Z0-9]|Space|F(?:[1-9]|1[0-2]))$/i
+  if (!shortcutPattern.test(shortcut)) throw new Error('Use a shortcut with one to three modifiers, such as Control+Shift+Space.')
+  const launchAtLogin = Boolean(input?.launchAtLogin)
+  globalShortcut.unregister(quickSearchShortcut)
+  if (!globalShortcut.register(shortcut, showQuickSearch)) {
+    globalShortcut.register(quickSearchShortcut, showQuickSearch)
+    throw new Error('That keyboard shortcut is already in use by another app.')
+  }
+  quickSearchShortcut = shortcut
+  app.setLoginItemSettings({ openAtLogin: launchAtLogin, openAsHidden: true })
+  writePreferences({ quickSearchShortcut: shortcut, launchAtLogin })
+  if (tray) { tray.destroy(); createTray() }
+  return { quickSearchShortcut: shortcut, launchAtLogin }
 })
 
 ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
@@ -450,7 +494,7 @@ function createTray() {
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 }))
   tray.setToolTip('RecallX — private file search')
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Quick Recall', accelerator: 'CommandOrControl+Shift+Space', click: showQuickSearch },
+    { label: 'Quick Recall', accelerator: quickSearchShortcut, click: showQuickSearch },
     { label: 'Open RecallX', click: showMainWindow },
     { type: 'separator' },
     { label: 'Quit RecallX', click: () => { isQuitting = true; app.quit() } },
@@ -461,10 +505,16 @@ function createTray() {
 
 app.whenReady().then(async () => {
   try {
+    const preferences = readPreferences()
+    quickSearchShortcut = preferences.quickSearchShortcut
+    app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, openAsHidden: true })
     if (app.isPackaged) await startBundledApi()
     createWindow()
     createTray()
-    globalShortcut.register('CommandOrControl+Shift+Space', showQuickSearch)
+    if (!globalShortcut.register(quickSearchShortcut, showQuickSearch)) {
+      quickSearchShortcut = 'CommandOrControl+Shift+Space'
+      globalShortcut.register(quickSearchShortcut, showQuickSearch)
+    }
   } catch (error) {
     dialog.showErrorBox('RecallX could not start', error instanceof Error ? error.message : 'The local service could not start.')
     app.quit()

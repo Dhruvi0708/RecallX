@@ -146,11 +146,18 @@ interface RecallXIndexingStatus {
   debounce_ms: number
 }
 
+interface RecallXPreferences {
+  quickSearchShortcut: string
+  launchAtLogin: boolean
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   listFolders: () => Promise<RecallXSavedFolder[]>
   getIndexingStatus: () => Promise<RecallXIndexingStatus>
+  getPreferences: () => Promise<RecallXPreferences>
+  savePreferences: (preferences: RecallXPreferences) => Promise<RecallXPreferences>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   listCollections: () => Promise<RecallXSmartCollection[]>
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>

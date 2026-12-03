@@ -5,6 +5,8 @@ contextBridge.exposeInMainWorld('recallx', {
   selectFolder: () => ipcRenderer.invoke('recallx:select-folder'),
   listFolders: () => ipcRenderer.invoke('recallx:list-folders'),
   getIndexingStatus: () => ipcRenderer.invoke('recallx:indexing-status'),
+  getPreferences: () => ipcRenderer.invoke('recallx:get-preferences'),
+  savePreferences: preferences => ipcRenderer.invoke('recallx:save-preferences', preferences),
   getTimeline: filters => ipcRenderer.invoke('recallx:get-timeline', filters),
   listCollections: () => ipcRenderer.invoke('recallx:list-collections'),
   createCollection: collection => ipcRenderer.invoke('recallx:create-collection', collection),
