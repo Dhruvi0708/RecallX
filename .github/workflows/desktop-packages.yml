@@ -14,13 +14,19 @@ jobs:
         include:
           - os: windows-latest
             script: package:win
-            artifact: release/RecallX-*-Windows-*.exe
+            artifact: |
+              release/RecallX-*-Windows-*.exe
+              release/SHA256SUMS.txt
           - os: ubuntu-latest
             script: package:linux
-            artifact: release/RecallX-*-Linux-*
+            artifact: |
+              release/RecallX-*-Linux-*
+              release/SHA256SUMS.txt
           - os: macos-latest
             script: package:mac
-            artifact: release/RecallX-*-macOS-*
+            artifact: |
+              release/RecallX-*-macOS-*
+              release/SHA256SUMS.txt
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -33,7 +39,7 @@ jobs:
           python-version: '3.13'
       - name: Install Linux native libraries
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libxcb1
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libxcb1 xvfb
       - run: npm ci
       - run: python -m venv backend/.venv
       - name: Install backend dependencies (Windows)

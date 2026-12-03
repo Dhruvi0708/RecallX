@@ -2,6 +2,8 @@
 
 RecallX is a local-first desktop app that helps people find information across their files. It combines a versioned SQLite library, FTS5 keyword search, local text extraction, on-device OCR, and optional semantic retrieval.
 
+Product site: [dhruvi0708.github.io/RecallX](https://dhruvi0708.github.io/RecallX/) · [Latest releases](https://github.com/Dhruvi0708/RecallX/releases/latest)
+
 ## What works now
 
 - Choose folders from the native Electron folder picker. Completed indexes persist across restarts.
@@ -11,6 +13,7 @@ RecallX is a local-first desktop app that helps people find information across t
 - Exclude private or noisy content by adding a `.recallxignore` text file to a selected folder. Put one glob pattern per line (for example `Personal/**`, `*.tmp`, or `node_modules/`); comments can start with `#`. The exclusions are applied during scans, background updates, and startup reconciliation.
 - Preview indexed PDFs by page, view extracted text from Office documents, spreadsheets, Markdown and code, zoom images, and play supported audio/video files directly in RecallX. Quick Recall also has a preview action.
 - Inspect exactly which folders and files are indexed in the Privacy Center. Remove selected index entries, clear history, control activity retention, reset the local library, or create and restore a SQLite backup. File removals never delete the original unless you choose the separate confirmed Recycle Bin action.
+- Use offline AI mode to block semantic-model downloads and quiet processing mode to reduce embedding CPU threads and OCR resolution. Export diagnostics with aggregate health counts, excluding local paths, filenames, queries, and document text.
 - Discover screenshot categories and topics, related-file graphs, folder-based project suggestions, observed file-activity sessions, and exact or near-duplicate documents from the Discover workspace.
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.

@@ -22,7 +22,7 @@ RecallX is distributed under the GNU Affero General Public License, version 3.0.
 | TypeScript | Apache-2.0 | Type checking and build tooling |
 | PyInstaller | GPLv2-or-later with a special exception for generated distributions | Bundles the local Python API executable |
 
-The `backend/requirements.txt`, `backend/requirements-build.txt`, `package.json`, and `package-lock.json` files identify exact dependency constraints and versions. Transitive packages retain their own licenses. The binary packaging process is not yet accompanied by a generated, exhaustive transitive-license report; regenerate that inventory before each public release.
+The `backend/requirements.txt`, `backend/requirements-build.txt`, `package.json`, and `package-lock.json` files identify dependency constraints and versions. Each desktop build generates `THIRD_PARTY_LICENSES.csv` from the npm lockfile and installed Python distributions and bundles distinct license texts under `LICENSES/`. The report is generated from the current build environment; review it for accuracy and confirm upstream notices when changing dependencies before public release.
 
 ## Optional model weights
 

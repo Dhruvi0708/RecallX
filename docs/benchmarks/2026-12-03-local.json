@@ -1,0 +1,27 @@
+{
+  "benchmark": "RecallX synthetic SQLite keyword search",
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "python": "3.13.9",
+    "cpu_count": 12
+  },
+  "memory_note": "peak_python_traced_bytes excludes native SQLite and model allocations; it is not process RSS.",
+  "runs": [
+    {
+      "files": 10000,
+      "staging_seconds": 0.802,
+      "commit_seconds": 0.264,
+      "first_search_seconds": 0.0731,
+      "results_returned": 100,
+      "peak_python_traced_bytes": 505040
+    },
+    {
+      "files": 100000,
+      "staging_seconds": 17.662,
+      "commit_seconds": 7.928,
+      "first_search_seconds": 0.8603,
+      "results_returned": 100,
+      "peak_python_traced_bytes": 412186
+    }
+  ]
+}

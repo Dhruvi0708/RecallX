@@ -5,8 +5,11 @@ const { spawn } = require('node:child_process')
 const { randomBytes, randomUUID } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
 const { recallxDataDirectory } = require('./app-data.cjs')
+const { canOpenIndexedFile } = require('./file-policy.cjs')
 
-const apiUrl = 'http://127.0.0.1:8765'
+const requestedApiPort = Number(process.env.RECALLX_API_PORT)
+const apiPort = Number.isInteger(requestedApiPort) && requestedApiPort >= 1024 && requestedApiPort <= 65535 ? requestedApiPort : 8765
+const apiUrl = `http://127.0.0.1:${apiPort}`
 const dataDirectory = recallxDataDirectory()
 const apiTokenPath = path.join(dataDirectory, 'local-api.token')
 const preferencesPath = path.join(dataDirectory, 'preferences.json')
@@ -26,6 +29,13 @@ function apiHeaders(extra = {}) {
   if (!apiToken) throw new Error('RecallX could not read its local service token. Restart the app to reconnect securely.')
   return { ...extra, Authorization: `Bearer ${apiToken}` }
 }
+
+function writeSmokeLog(message) {
+  if (!process.argv.includes('--smoke-test') || !process.env.RECALLX_SMOKE_LOG) return
+  try { fs.appendFileSync(process.env.RECALLX_SMOKE_LOG, `${message}\n`, 'utf8') } catch {}
+}
+
+writeSmokeLog('MAIN LOADED')
 
 function removeApiToken(token) {
   try {
@@ -166,6 +176,54 @@ ipcMain.handle('recallx:privacy-activity', async (event, settings) => {
   return callLocalApi('/api/privacy/activity', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 })
 
+ipcMain.handle('recallx:privacy-runtime', async (event, settings) => {
+  assertTrustedSender(event)
+  const body = { offline_mode: Boolean(settings?.offlineMode), processing_mode: settings?.processingMode === 'quiet' ? 'quiet' : 'balanced' }
+  return callLocalApi('/api/privacy/runtime', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:export-diagnostics', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showSaveDialog(mainWindow, { title: 'Export privacy-safe diagnostics', defaultPath: path.join(app.getPath('documents'), `RecallX-diagnostics-${new Date().toISOString().slice(0, 10)}.json`), filters: [{ name: 'JSON diagnostics', extensions: ['json'] }] })
+  if (result.canceled || !result.filePath) return false
+  const report = await callLocalApi('/api/system/diagnostics')
+  fs.writeFileSync(result.filePath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  return true
+})
+
+ipcMain.handle('recallx:plugins-list', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/plugins')
+})
+
+ipcMain.handle('recallx:plugins-install', async event => {
+  assertTrustedSender(event)
+  const selected = await dialog.showOpenDialog(mainWindow, { title: 'Choose a RecallX search plugin manifest', properties: ['openFile'], filters: [{ name: 'Plugin manifest', extensions: ['json'] }] })
+  if (selected.canceled || !selected.filePaths[0]) return null
+  const stat = fs.statSync(selected.filePaths[0])
+  if (stat.size > 64 * 1024) throw new Error('Plugin manifest files must be smaller than 64 KB.')
+  let manifest
+  try { manifest = JSON.parse(fs.readFileSync(selected.filePaths[0], 'utf8')) } catch { throw new Error('The selected plugin manifest is not valid JSON.') }
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Install search plugin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Install a local search plugin?', message: 'This declarative plugin can run the local searches listed in its manifest.', detail: 'RecallX does not run plugin code. Plugins cannot access files directly or connect to the network.' })
+  if (answer.response !== 0) return null
+  return callLocalApi('/api/plugins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manifest }) })
+})
+
+ipcMain.handle('recallx:plugins-remove', async (event, pluginId, pluginName) => {
+  assertTrustedSender(event)
+  if (typeof pluginId !== 'string' || !/^[a-z][a-z0-9]*(?:\.[a-z0-9-]+){1,5}$/.test(pluginId)) throw new Error('Invalid search plugin id.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove plugin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove search plugin?', message: `Remove ${String(pluginName || pluginId).slice(0, 80)}?`, detail: 'This removes the plugin definition. It does not change files or your index.' })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:plugins-run-search', async (event, pluginId, actionId) => {
+  assertTrustedSender(event)
+  if (typeof pluginId !== 'string' || typeof actionId !== 'string' || pluginId.length > 100 || !/^[a-z][a-z0-9-]{0,31}$/.test(actionId)) throw new Error('Invalid local search action.')
+  return callLocalApi(`/api/plugins/${encodeURIComponent(pluginId)}/actions/${encodeURIComponent(actionId)}/run`, { method: 'POST' })
+})
+
 ipcMain.handle('recallx:privacy-models', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/privacy/models')
@@ -176,6 +234,26 @@ ipcMain.handle('recallx:privacy-clear-model', async event => {
   const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove the local meaning model?', message: 'Delete RecallX’s downloaded embedding model and its meaning-search index?', detail: 'The model can be downloaded again when you enable meaning search. Ollama models are managed separately in the Ollama app.' })
   if (answer.response !== 0) return false
   await callLocalApi('/api/privacy/models', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-ollama-pull', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/privacy/ollama/pull', { method: 'POST' })
+})
+
+ipcMain.handle('recallx:privacy-ollama-pull-status', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid Ollama download job.')
+  return callLocalApi(`/api/privacy/ollama/pull/${jobId}`)
+})
+
+ipcMain.handle('recallx:privacy-ollama-remove', async (event, modelName) => {
+  assertTrustedSender(event)
+  if (typeof modelName !== 'string' || !/^[A-Za-z0-9._:-]{1,100}$/.test(modelName)) throw new Error('Invalid Ollama model name.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove Ollama model?', message: `Remove ${modelName} from Ollama?`, detail: 'This model can be downloaded again later. Other Ollama models stay installed.' })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/privacy/ollama/models/${encodeURIComponent(modelName)}`, { method: 'DELETE' })
   return true
 })
 
@@ -359,7 +437,8 @@ async function indexedFileLocation(event, fileId) {
 }
 
 ipcMain.handle('recallx:open-file', async (event, fileId) => {
-  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const { path: filePath, extension } = await indexedFileLocation(event, fileId)
+  if (!canOpenIndexedFile(extension)) throw new Error('RecallX blocks opening executable or unsupported file types. Reveal the file in its folder if you need to inspect it.')
   const error = await shell.openPath(filePath)
   if (error) throw new Error(error)
   quickSearchWindow?.hide()
@@ -522,13 +601,14 @@ ipcMain.handle('recallx:cancel-scan', async (event, scanId) => {
   return callLocalApi(`/api/scans/${scanId}`, { method: 'DELETE' })
 })
 
-function createWindow() {
+function createWindow({ show = true } = {}) {
   const window = new BrowserWindow({
     width: 1440,
     height: 960,
     minWidth: 800,
     minHeight: 650,
     backgroundColor: '#f4f3ef',
+    show,
     title: 'RecallX',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -642,7 +722,23 @@ app.whenReady().then(async () => {
     const preferences = readPreferences()
     quickSearchShortcut = preferences.quickSearchShortcut
     app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, openAsHidden: true })
-    if (app.isPackaged) await startBundledApi()
+    if (app.isPackaged) {
+      await startBundledApi()
+      if (process.argv.includes('--smoke-test')) {
+        const diagnostics = await callLocalApi('/api/system/diagnostics')
+        if (diagnostics.app !== 'RecallX') throw new Error('The bundled API returned an invalid diagnostic response.')
+        writeSmokeLog(`API OK ${diagnostics.api_version}`)
+        console.log(`RecallX packaged startup passed (${diagnostics.api_version}).`)
+        const smokeWindow = createWindow({ show: false })
+        smokeWindow.webContents.once('did-finish-load', () => { writeSmokeLog('UI OK'); app.quit() })
+        smokeWindow.webContents.once('did-fail-load', (_event, code, description) => {
+          writeSmokeLog(`FAIL UI ${code}: ${description}`)
+          console.error(`RecallX packaged UI failed to load (${code}): ${description}`)
+          app.exit(1)
+        })
+        return
+      }
+    }
     createWindow()
     createTray()
     if (!globalShortcut.register(quickSearchShortcut, showQuickSearch)) {
@@ -650,8 +746,15 @@ app.whenReady().then(async () => {
       globalShortcut.register(quickSearchShortcut, showQuickSearch)
     }
   } catch (error) {
-    dialog.showErrorBox('RecallX could not start', error instanceof Error ? error.message : 'The local service could not start.')
-    app.quit()
+    const message = error instanceof Error ? error.message : 'The local service could not start.'
+    if (process.argv.includes('--smoke-test')) {
+      writeSmokeLog(`FAIL ${message}`)
+      console.error(message)
+      if (apiProcess && apiProcess.exitCode === null) apiProcess.kill()
+      if (apiToken) removeApiToken(apiToken)
+      app.exit(1)
+    }
+    else { dialog.showErrorBox('RecallX could not start', message); app.quit() }
     return
   }
   app.on('activate', showMainWindow)

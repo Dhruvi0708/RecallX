@@ -261,6 +261,30 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 INSERT INTO user_settings(key,value) VALUES ('activity_tracking','true'),('activity_retention_days','90');
                 INSERT INTO schema_migrations(version, applied_at) VALUES (14, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 15:
+            connection.executescript("""
+                CREATE TABLE extraction_cache (
+                    content_hash TEXT NOT NULL,
+                    extension TEXT NOT NULL,
+                    text_content TEXT NOT NULL DEFAULT '',
+                    ocr_lines_json TEXT NOT NULL DEFAULT '[]',
+                    page_texts_json TEXT NOT NULL DEFAULT '[]',
+                    cached_at TEXT NOT NULL,
+                    PRIMARY KEY(content_hash, extension)
+                ) WITHOUT ROWID;
+                INSERT INTO user_settings(key,value) VALUES ('offline_mode','false'),('processing_mode','balanced');
+                INSERT INTO schema_migrations(version, applied_at) VALUES (15, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 16:
+            connection.executescript("""
+                CREATE TABLE plugins (
+                    id TEXT PRIMARY KEY,
+                    manifest_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    installed_at TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations(version, applied_at) VALUES (16, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -336,6 +360,10 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
         )
 
 
+def _prune_extraction_cache(connection: sqlite3.Connection) -> None:
+    connection.execute("DELETE FROM extraction_cache WHERE NOT EXISTS (SELECT 1 FROM files WHERE files.content_hash=extraction_cache.content_hash)")
+
+
 def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None:
     now = _utc_now()
     with _connect() as connection:
@@ -366,6 +394,7 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
             "updated_at=? WHERE id=1",
             (now,),
         )
+        _prune_extraction_cache(connection)
 
 
 def end_scan(scan_id: str, status: str, result: dict[str, object] | None = None, error: str | None = None) -> None:
@@ -382,6 +411,7 @@ def end_scan(scan_id: str, status: str, result: dict[str, object] | None = None,
             ),
         )
         connection.execute("DELETE FROM scan_staging WHERE scan_id=?", (scan_id,))
+        _prune_extraction_cache(connection)
 
 
 def _file_row(row: sqlite3.Row) -> dict[str, object]:
@@ -973,6 +1003,127 @@ def set_activity_preferences(enabled: bool, retention_days: int) -> dict[str, ob
     return {"enabled": enabled, "retention_days": retention_days}
 
 
+def get_runtime_preferences() -> dict[str, object]:
+    with _connect() as connection:
+        values = {row["key"]: row["value"] for row in connection.execute(
+            "SELECT key,value FROM user_settings WHERE key IN ('offline_mode','processing_mode')"
+        )}
+    return {"offline_mode": values.get("offline_mode", "false") == "true",
+            "processing_mode": values.get("processing_mode", "balanced")}
+
+
+def set_runtime_preferences(offline_mode: bool, processing_mode: str) -> dict[str, object]:
+    if processing_mode not in {"balanced", "quiet"}:
+        raise ValueError("Choose balanced or quiet processing mode.")
+    with _connect() as connection:
+        connection.executemany(
+            "INSERT INTO user_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [("offline_mode", "true" if offline_mode else "false"), ("processing_mode", processing_mode)],
+        )
+    return {"offline_mode": offline_mode, "processing_mode": processing_mode}
+
+
+def get_cached_extraction(content_hash: str, extension: str) -> tuple[str, list[dict[str, object]], list[str]] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT text_content,ocr_lines_json,page_texts_json FROM extraction_cache WHERE content_hash=? AND extension=?",
+            (content_hash, extension.casefold()),
+        ).fetchone()
+    if row is None:
+        return None
+    return str(row["text_content"]), json.loads(row["ocr_lines_json"]), json.loads(row["page_texts_json"])
+
+
+def save_cached_extraction(content_hash: str, extension: str, details: tuple[str, list[dict[str, object]], list[str]]) -> None:
+    text, ocr_lines, page_texts = details
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO extraction_cache(content_hash,extension,text_content,ocr_lines_json,page_texts_json,cached_at) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(content_hash,extension) DO UPDATE SET text_content=excluded.text_content,ocr_lines_json=excluded.ocr_lines_json,page_texts_json=excluded.page_texts_json,cached_at=excluded.cached_at",
+            (content_hash, extension.casefold(), text, json.dumps(ocr_lines, ensure_ascii=False), json.dumps(page_texts, ensure_ascii=False), _utc_now()),
+        )
+
+
+def validate_plugin_manifest(manifest: object) -> dict[str, object]:
+    """Accept only declarative, read-only local-search actions; no executable code or URLs."""
+    if not isinstance(manifest, dict) or set(manifest) != {"schema_version", "id", "name", "version", "description", "permissions", "actions"}:
+        raise ValueError("Plugin manifest has unsupported or missing fields.")
+    plugin_id = manifest["id"]
+    if not isinstance(plugin_id, str) or not re.fullmatch(r"[a-z][a-z0-9]*(?:\.[a-z0-9-]+){1,5}", plugin_id):
+        raise ValueError("Plugin id must use a reverse-domain name, such as org.example.research.")
+    if type(manifest["schema_version"]) is not int or manifest["schema_version"] != 1:
+        raise ValueError("This plugin manifest version is not supported.")
+    for field, maximum in (("name", 60), ("version", 32), ("description", 240)):
+        value = manifest[field]
+        if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+            raise ValueError(f"Plugin {field} is missing or too long.")
+    if manifest["permissions"] != ["search:read"]:
+        raise ValueError("Plugins may request only the read-only search:read permission.")
+    actions = manifest["actions"]
+    if not isinstance(actions, list) or not 1 <= len(actions) <= 12:
+        raise ValueError("A plugin must provide between 1 and 12 search actions.")
+    normalized_actions = []
+    action_ids: set[str] = set()
+    allowed_categories = {"Document", "Code", "Spreadsheet", "Image", "Archive"}
+    for action in actions:
+        if not isinstance(action, dict) or set(action) != {"id", "label", "query", "filters"}:
+            raise ValueError("Plugin actions may contain only id, label, query, and filters.")
+        action_id, label, query, filters = (action[key] for key in ("id", "label", "query", "filters"))
+        if not isinstance(action_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", action_id) or action_id in action_ids:
+            raise ValueError("Plugin action ids must be unique and use lowercase letters, numbers, and hyphens.")
+        if not isinstance(label, str) or not label.strip() or len(label) > 60:
+            raise ValueError("Plugin action labels must be 1 to 60 characters.")
+        if not isinstance(query, str) or not query.strip() or len(query) > 300:
+            raise ValueError("Plugin search phrases must be 1 to 300 characters.")
+        if not isinstance(filters, dict) or set(filters) - {"category", "extension"}:
+            raise ValueError("Plugin filters may include only category and extension.")
+        category = filters.get("category")
+        extension = filters.get("extension")
+        if category is not None and (not isinstance(category, str) or category not in allowed_categories):
+            raise ValueError("Plugin search category is unsupported.")
+        if extension is not None and (not isinstance(extension, str) or not re.fullmatch(r"[A-Za-z0-9]{1,12}", extension)):
+            raise ValueError("Plugin file extension filter is invalid.")
+        action_ids.add(action_id)
+        normalized_actions.append({"id": action_id, "label": label.strip(), "query": query.strip(), "filters": {key: value for key, value in filters.items() if value is not None}})
+    return {"schema_version": 1, "id": plugin_id, "name": manifest["name"].strip(), "version": manifest["version"].strip(),
+            "description": manifest["description"].strip(), "permissions": ["search:read"], "actions": normalized_actions}
+
+
+def list_plugins() -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute("SELECT manifest_json,enabled,installed_at FROM plugins ORDER BY installed_at").fetchall()
+    return [{**json.loads(row["manifest_json"]), "enabled": bool(row["enabled"]), "installed_at": row["installed_at"]} for row in rows]
+
+
+def install_plugin(manifest: object) -> dict[str, object]:
+    normalized = validate_plugin_manifest(manifest)
+    with _connect() as connection:
+        exists = connection.execute("SELECT 1 FROM plugins WHERE id=?", (normalized["id"],)).fetchone()
+        count = int(connection.execute("SELECT COUNT(*) FROM plugins").fetchone()[0])
+        if not exists and count >= 100:
+            raise ValueError("Remove an installed plugin before adding another one; the local limit is 100.")
+        connection.execute("INSERT INTO plugins(id,manifest_json,enabled,installed_at) VALUES (?,?,1,?) ON CONFLICT(id) DO UPDATE SET manifest_json=excluded.manifest_json,enabled=1",
+                           (normalized["id"], json.dumps(normalized, ensure_ascii=False), _utc_now()))
+    return {**normalized, "enabled": True}
+
+
+def remove_plugin(plugin_id: str) -> bool:
+    with _connect() as connection:
+        cursor = connection.execute("DELETE FROM plugins WHERE id=?", (plugin_id,))
+    return cursor.rowcount > 0
+
+
+def run_plugin_search(plugin_id: str, action_id: str) -> list[dict[str, object]]:
+    plugin = next((item for item in list_plugins() if item["id"] == plugin_id and item["enabled"]), None)
+    if plugin is None:
+        raise ValueError("That local search plugin is not installed or enabled.")
+    action = next((item for item in plugin["actions"] if item["id"] == action_id), None)
+    if action is None:
+        raise ValueError("That plugin search action does not exist.")
+    filters = action["filters"]
+    return search_files(str(action["query"]), category=filters.get("category"), extension=filters.get("extension"))
+
+
 def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
@@ -1126,6 +1277,7 @@ def remove_indexed_file(file_id: int) -> bool:
         cursor = connection.execute("DELETE FROM files WHERE id=?", (file_id,))
         if cursor.rowcount:
             connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
+            _prune_extraction_cache(connection)
     return cursor.rowcount > 0
 
 
@@ -1172,6 +1324,7 @@ def delete_indexed_folder(folder_id: str) -> bool:
         cursor = connection.execute("DELETE FROM folders WHERE id=?", (folder_id,))
         if cursor.rowcount:
             connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready','needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
+            _prune_extraction_cache(connection)
     return cursor.rowcount > 0
 
 
@@ -1182,6 +1335,7 @@ def reset_local_index() -> None:
         connection.execute("DELETE FROM folders")
         connection.execute("DELETE FROM search_history")
         connection.execute("DELETE FROM search_feedback")
+        connection.execute("DELETE FROM extraction_cache")
         connection.execute("DELETE FROM activity_events")
         connection.execute("UPDATE semantic_state SET status='disabled', indexed_files=0, total_files=0, passage_count=0, error=NULL, updated_at=? WHERE id=1", (_utc_now(),))
 

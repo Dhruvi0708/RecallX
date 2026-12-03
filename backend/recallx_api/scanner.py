@@ -13,6 +13,7 @@ from typing import Callable
 
 from recallx_api.text_extraction import extract_content_details
 from recallx_api.visual_search import perceptual_hash
+from recallx_api.storage import get_cached_extraction, save_cached_extraction
 
 SUPPORTED_TYPES = {
     ".pdf": "Document", ".doc": "Document", ".docx": "Document", ".txt": "Document",
@@ -152,7 +153,14 @@ def scan_folder(
                         "content_hash": _content_hash(Path(entry.path), details.st_size),
                     }
                     try:
-                        text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
+                        cacheable = extension in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} and metadata["content_hash"]
+                        cached = get_cached_extraction(str(metadata["content_hash"]), extension) if cacheable else None
+                        if cached is not None:
+                            text_content, ocr_lines, page_texts = cached
+                        else:
+                            text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
+                            if cacheable:
+                                save_cached_extraction(str(metadata["content_hash"]), extension, (text_content, ocr_lines, page_texts))
                         extraction_error = False
                     except Exception:
                         text_content, ocr_lines, page_texts, extraction_error = "", [], [], True

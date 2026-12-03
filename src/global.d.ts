@@ -190,8 +190,11 @@ interface RecallXVersionData {
 }
 
 interface RecallXAnnotation { file_id: number; pinned: boolean; tags: string[]; note: string; updated_at?: string; name: string; folder_name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string }
-interface RecallXPrivacyReport { database_path: string; database_bytes: number; file_count: number; indexed_file_bytes: number; text_characters: number; activity_events: number; saved_searches: number; activity_tracking: boolean; activity_retention_days: number; folders: Array<{ folder_id: string; name: string; path: string; last_scanned_at: string | null; file_count: number; size_bytes: number; text_characters: number }>; files: Array<{ file_id: number; folder_name: string; name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string; text_characters: number }>; offset: number; limit: number }
-interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string }
+interface RecallXPrivacyReport { database_path: string; database_bytes: number; file_count: number; indexed_file_bytes: number; text_characters: number; activity_events: number; saved_searches: number; activity_tracking: boolean; activity_retention_days: number; offline_mode: boolean; processing_mode: 'balanced' | 'quiet'; folders: Array<{ folder_id: string; name: string; path: string; last_scanned_at: string | null; file_count: number; size_bytes: number; text_characters: number }>; files: Array<{ file_id: number; folder_name: string; name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string; text_characters: number }>; offset: number; limit: number }
+interface RecallXPlugin { schema_version: 1; id: string; name: string; version: string; description: string; permissions: ['search:read']; enabled: boolean; installed_at?: string; actions: Array<{ id: string; label: string; query: string; filters: { category?: string; extension?: string } }> }
+interface RecallXOllamaModel { name: string; size: number; modified_at: string }
+interface RecallXOllamaPull { job_id: string; model_name: string; status: 'queued' | 'downloading' | 'complete' | 'failed'; phase: string; progress: number; total: number; completed: number; error?: string }
+interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string; ollama_running: boolean; ollama_models: RecallXOllamaModel[]; answer_model: string }
 interface RecallXDeclutterData { file_count: number; total_bytes: number; by_folder: Array<{ name: string; size_bytes: number }>; by_type: Array<{ name: string; size_bytes: number }>; large_files: RecallXExploreFile[]; forgotten_downloads: Array<RecallXExploreFile & { age_days: number }>; exact_duplicates: RecallXVersionData['exact_duplicates']; recycle_bin_only: boolean }
 interface RecallXRediscoveryData { forgotten: RecallXExploreFile[]; connections: Array<{ older: RecallXExploreFile; recent: RecallXExploreFile; topics: string[]; score: number }>; on_this_day: Array<RecallXExploreFile & { years_ago: number }> }
 
@@ -217,8 +220,17 @@ interface RecallXDesktopBridge {
   listFolders: () => Promise<RecallXSavedFolder[]>
   getPrivacyReport: (offset?: number) => Promise<RecallXPrivacyReport>
   saveActivityPrivacy: (settings: { enabled: boolean; retentionDays: number }) => Promise<{ enabled: boolean; retention_days: number }>
+  saveRuntimePreferences: (settings: { offlineMode: boolean; processingMode: 'balanced' | 'quiet' }) => Promise<{ offline_mode: boolean; processing_mode: 'balanced' | 'quiet' }>
+  exportDiagnostics: () => Promise<boolean>
+  listPlugins: () => Promise<RecallXPlugin[]>
+  installPlugin: () => Promise<RecallXPlugin | null>
+  removePlugin: (pluginId: string, pluginName: string) => Promise<boolean>
+  runPluginSearch: (pluginId: string, actionId: string) => Promise<RecallXSearchResult[]>
   getPrivacyModels: () => Promise<RecallXPrivacyModels>
   clearPrivacyModel: () => Promise<boolean>
+  pullOllamaModel: () => Promise<{ job_id: string }>
+  getOllamaPullStatus: (jobId: string) => Promise<RecallXOllamaPull>
+  removeOllamaModel: (modelName: string) => Promise<boolean>
   removeIndexedFolder: (folderId: string, folderName: string) => Promise<boolean>
   forgetIndexedFile: (fileId: number, fileName: string) => Promise<boolean>
   clearPrivacyHistory: () => Promise<boolean>

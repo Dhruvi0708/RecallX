@@ -7,6 +7,7 @@ from recallx_api.main import StartScanRequest, get_scan, start_scan
 from recallx_api.scanner import scan_folder
 import threading
 from recallx_api import text_extraction
+from recallx_api import scanner
 
 
 def test_folder_scan_collects_metadata_for_supported_files(tmp_path) -> None:
@@ -51,6 +52,27 @@ def test_scan_job_returns_a_summary_and_persists_searchable_content(tmp_path, mo
     assert results[0]["name"] == "notes.md"
     assert "reliable" in results[0]["snippet"]
     assert list_folders()[0]["scan"]["supported_count"] == 2
+
+
+def test_pdf_ocr_cache_reuses_extraction_and_is_scoped_to_content(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    document = tmp_path / "cached.pdf"
+    document.write_bytes(b"stable pdf bytes")
+    calls = []
+
+    def extract(_path):
+        calls.append(1)
+        return "cached searchable text", [], ["cached searchable text"]
+
+    monkeypatch.setattr(scanner, "extract_content_details", extract)
+    for _ in range(2):
+        result = scanner.scan_folder(str(tmp_path), lambda _: None, threading.Event())
+        assert result["files"][0]["name"] == "cached.pdf"
+
+    assert len(calls) == 1
+    document.write_bytes(b"changed pdf bytes")
+    scanner.scan_folder(str(tmp_path), lambda _: None, threading.Event())
+    assert len(calls) == 2
 
 
 def test_cancelled_scan_keeps_the_previous_committed_index(tmp_path, monkeypatch) -> None:

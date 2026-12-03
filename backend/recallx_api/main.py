@@ -6,6 +6,7 @@ import threading
 import uuid
 import sqlite3
 import os
+import json
 import re
 from datetime import datetime, timezone
 from collections import Counter, defaultdict
@@ -22,7 +23,8 @@ from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
 from recallx_api.visual_search import hash_distance, perceptual_hash
-from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query
+from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query, configure_runtime
+from recallx_api import text_extraction
 from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
@@ -34,6 +36,8 @@ from recallx_api.storage import (
     explore_files, activity_timeline, exact_duplicate_groups, get_file_annotations, update_file_annotation, remove_indexed_file,
     privacy_report, delete_indexed_folder, reset_local_index, clear_activity_history, backup_database, restore_database,
     set_activity_preferences,
+    get_runtime_preferences, set_runtime_preferences,
+    list_plugins, install_plugin, remove_plugin, run_plugin_search,
     clear_semantic_index,
 )
 from recallx_api.watcher import watcher
@@ -97,6 +101,15 @@ class DatabasePathRequest(BaseModel):
 class ActivityPreferencesRequest(BaseModel):
     enabled: bool
     retention_days: int = Field(ge=7, le=3650)
+
+
+class RuntimePreferencesRequest(BaseModel):
+    offline_mode: bool
+    processing_mode: Literal["balanced", "quiet"] = "balanced"
+
+
+class PluginManifestRequest(BaseModel):
+    manifest: dict[str, object]
 
 
 class SmartCollectionRequest(BaseModel):
@@ -248,6 +261,9 @@ def health_check() -> dict[str, str]:
 @app.on_event("startup")
 def start_folder_watchers() -> None:
     """Resume monitoring explicitly selected libraries whenever RecallX starts."""
+    preferences = get_runtime_preferences()
+    configure_runtime(**preferences)
+    text_extraction.OCR_DPI = 110 if preferences["processing_mode"] == "quiet" else 160
     watcher.start()
 
 
@@ -321,7 +337,61 @@ def get_folders() -> list[dict[str, object]]:
 
 @app.get("/api/privacy/report", tags=["privacy"])
 def get_privacy_report(limit: int = 100, offset: int = 0) -> dict[str, object]:
-    return privacy_report(limit, offset)
+    return {**privacy_report(limit, offset), **get_runtime_preferences()}
+
+
+@app.put("/api/privacy/runtime", tags=["privacy"])
+def update_runtime_preferences(request: RuntimePreferencesRequest) -> dict[str, object]:
+    preferences = set_runtime_preferences(request.offline_mode, request.processing_mode)
+    configure_runtime(**preferences)
+    text_extraction.OCR_DPI = 110 if preferences["processing_mode"] == "quiet" else 160
+    return preferences
+
+
+@app.get("/api/system/diagnostics", tags=["system"])
+def get_privacy_safe_diagnostics() -> dict[str, object]:
+    """Return operational counts only: no paths, names, query text, or file contents."""
+    report = privacy_report(limit=1, offset=0)
+    status = watcher.status()
+    return {
+        "app": "RecallX", "api_version": app.version,
+        "python": f"{os.sys.version_info.major}.{os.sys.version_info.minor}.{os.sys.version_info.micro}",
+        "platform": os.sys.platform, "indexed_file_count": report["file_count"],
+        "indexed_folder_count": len(report["folders"]), "database_bytes": report["database_bytes"],
+        "semantic_status": get_semantic_status()["status"],
+        "watcher": {key: status[key] for key in ("active_folders", "queued_events", "failed_events", "processed_events", "errors")},
+        "preferences": get_runtime_preferences(), "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.get("/api/plugins", tags=["plugins"])
+def get_plugins() -> list[dict[str, object]]:
+    return list_plugins()
+
+
+@app.post("/api/plugins", status_code=201, tags=["plugins"])
+def add_plugin(request: PluginManifestRequest) -> dict[str, object]:
+    try:
+        return install_plugin(request.manifest)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.delete("/api/plugins/{plugin_id}", tags=["plugins"])
+def delete_plugin(plugin_id: str) -> dict[str, bool]:
+    if not re.fullmatch(r"[a-z][a-z0-9]*(?:\.[a-z0-9-]+){1,5}", plugin_id):
+        raise HTTPException(status_code=422, detail="Choose a valid plugin id.")
+    if not remove_plugin(plugin_id):
+        raise HTTPException(status_code=404, detail="That local search plugin is not installed.")
+    return {"removed": True}
+
+
+@app.post("/api/plugins/{plugin_id}/actions/{action_id}/run", tags=["plugins"])
+def execute_plugin_search(plugin_id: str, action_id: str) -> list[dict[str, object]]:
+    try:
+        return run_plugin_search(plugin_id, action_id)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.put("/api/privacy/activity", tags=["privacy"])
@@ -339,8 +409,10 @@ def get_local_model_storage() -> dict[str, object]:
         size_bytes = sum(item.stat().st_size for item in cache.rglob("*") if item.is_file()) if cache.exists() else 0
     except OSError:
         size_bytes = 0
+    ollama = local_answer_status()
     return {"model_name": MODEL_NAME, "cache_path": str(cache), "cache_bytes": size_bytes,
-            "downloaded": size_bytes > 0, "semantic_status": get_semantic_status()["status"]}
+            "downloaded": size_bytes > 0, "semantic_status": get_semantic_status()["status"],
+            "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL}
 
 
 @app.delete("/api/privacy/models", tags=["privacy"])
@@ -869,6 +941,8 @@ def search_hybrid(
 
 _LOCAL_MODEL = os.environ.get("RECALLX_LOCAL_MODEL", "qwen2.5:1.5b-instruct")
 _OLLAMA_URL = "http://127.0.0.1:11434"
+_OLLAMA_PULL_JOBS: dict[str, dict[str, object]] = {}
+_OLLAMA_PULL_LOCK = threading.Lock()
 
 
 @app.get("/api/answers/status", tags=["answers"])
@@ -878,9 +952,74 @@ def local_answer_status() -> dict[str, object]:
         response.raise_for_status()
         models = response.json().get("models", [])
         installed = any(model.get("name") == _LOCAL_MODEL or model.get("model") == _LOCAL_MODEL for model in models)
-        return {"status": "ready" if installed else "model_missing", "model_name": _LOCAL_MODEL, "ollama_running": True, "model_installed": installed}
+        summaries = [{"name": str(model.get("name", model.get("model", ""))), "size": int(model.get("size", 0)), "modified_at": str(model.get("modified_at", ""))} for model in models if model.get("name") or model.get("model")]
+        return {"status": "ready" if installed else "model_missing", "model_name": _LOCAL_MODEL, "ollama_running": True, "model_installed": installed, "models": summaries}
     except (httpx.HTTPError, ValueError):
-        return {"status": "ollama_missing", "model_name": _LOCAL_MODEL, "ollama_running": False, "model_installed": False}
+        return {"status": "ollama_missing", "model_name": _LOCAL_MODEL, "ollama_running": False, "model_installed": False, "models": []}
+
+
+def _pull_ollama_model(job_id: str, model_name: str) -> None:
+    try:
+        with httpx.stream("POST", f"{_OLLAMA_URL}/api/pull", json={"name": model_name, "stream": True}, timeout=None) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                update = json.loads(line)
+                with _OLLAMA_PULL_LOCK:
+                    job = _OLLAMA_PULL_JOBS.get(job_id)
+                    if job is None:
+                        return
+                    total = int(update.get("total") or job.get("total") or 0)
+                    completed = int(update.get("completed") or job.get("completed") or 0)
+                    job.update(status="complete" if update.get("status") == "success" else "downloading", phase=str(update.get("status", "Downloading model")), total=total, completed=completed,
+                               progress=round(completed / total * 100) if total else 0)
+        with _OLLAMA_PULL_LOCK:
+            if job_id in _OLLAMA_PULL_JOBS:
+                _OLLAMA_PULL_JOBS[job_id].update(status="complete", progress=100, phase="Ready")
+    except (httpx.HTTPError, ValueError, OSError) as error:
+        with _OLLAMA_PULL_LOCK:
+            if job_id in _OLLAMA_PULL_JOBS:
+                _OLLAMA_PULL_JOBS[job_id].update(status="failed", error=str(error)[:240])
+
+
+@app.post("/api/privacy/ollama/pull", status_code=202, tags=["privacy"])
+def start_ollama_model_pull(background_tasks: BackgroundTasks) -> dict[str, str]:
+    if get_runtime_preferences()["offline_mode"]:
+        raise HTTPException(status_code=409, detail="Turn off offline mode before downloading an Ollama model.")
+    status = local_answer_status()
+    if not status["ollama_running"]:
+        raise HTTPException(status_code=503, detail="Start Ollama before downloading its local answer model.")
+    if status["model_installed"]:
+        raise HTTPException(status_code=409, detail="The configured Ollama answer model is already installed.")
+    job_id = uuid.uuid4().hex
+    with _OLLAMA_PULL_LOCK:
+        _OLLAMA_PULL_JOBS[job_id] = {"job_id": job_id, "model_name": _LOCAL_MODEL, "status": "queued", "phase": "Waiting", "progress": 0, "total": 0, "completed": 0}
+    background_tasks.add_task(_pull_ollama_model, job_id, _LOCAL_MODEL)
+    return {"job_id": job_id}
+
+
+@app.get("/api/privacy/ollama/pull/{job_id}", tags=["privacy"])
+def get_ollama_model_pull(job_id: str) -> dict[str, object]:
+    with _OLLAMA_PULL_LOCK:
+        job = _OLLAMA_PULL_JOBS.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Ollama model download job not found.")
+        return dict(job)
+
+
+@app.delete("/api/privacy/ollama/models/{model_name}", tags=["privacy"])
+def remove_ollama_model(model_name: str) -> dict[str, bool]:
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", model_name):
+        raise HTTPException(status_code=422, detail="Choose a valid Ollama model name.")
+    try:
+        response = httpx.request("DELETE", f"{_OLLAMA_URL}/api/delete", json={"name": model_name}, timeout=30)
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        raise HTTPException(status_code=404, detail="Ollama could not find that installed model.") from error
+    except httpx.HTTPError as error:
+        raise HTTPException(status_code=503, detail="Start Ollama before removing a model.") from error
+    return {"removed": True}
 
 
 @app.post("/api/answers", tags=["answers"])
@@ -1029,7 +1168,7 @@ def indexed_file_location(file_id: int) -> dict[str, str]:
         indexed = get_indexed_file_path(file_id)
         if indexed is None:
             raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
-        return {"path": str(indexed[0])}
+        return {"path": str(indexed[0]), "extension": indexed[1]}
     except (OSError, ValueError, RuntimeError) as error:
         raise HTTPException(status_code=404, detail="The indexed file could not be opened.") from error
 

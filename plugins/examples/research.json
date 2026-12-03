@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "org.recallx.example.research",
+  "name": "Research shortcuts",
+  "version": "1.0.0",
+  "description": "A small set of read-only searches for notes, papers, and research drafts.",
+  "permissions": ["search:read"],
+  "actions": [
+    { "id": "papers", "label": "Find research papers", "query": "research literature findings", "filters": { "category": "Document" } },
+    { "id": "drafts", "label": "Find research drafts", "query": "draft hypothesis experiment", "filters": { "extension": "md" } }
+  ]
+}

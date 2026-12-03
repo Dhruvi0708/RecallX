@@ -1,29 +1,23 @@
-# Plugin architecture proposal
+# RecallX declarative local-search plugins
 
-This directory documents a future extension system. RecallX does not execute third-party plugin code today.
+RecallX accepts JSON manifests containing read-only local search actions. It does not execute third-party code. Install a trusted `.json` manifest from **Privacy Center → Local search plugins**. The [example manifest](examples/research.json) can be used as a starter.
 
-## Planned manifest
+## Manifest schema
 
 ```json
 {
-  "id": "example.markdown-metadata",
-  "name": "Markdown metadata parser",
-  "version": "0.1.0",
-  "apiVersion": 1,
-  "entryPoint": "plugin.py",
-  "permissions": ["read_selected_files"],
-  "fileExtensions": [".md"]
+  "schema_version": 1,
+  "id": "org.example.research",
+  "name": "Research shortcuts",
+  "version": "1.0.0",
+  "description": "Shortcuts for common research searches.",
+  "permissions": ["search:read"],
+  "actions": [{ "id": "papers", "label": "Research papers", "query": "research literature findings", "filters": { "category": "Document" } }]
 }
 ```
 
-Planned extension points are content parsers, metadata extractors, search providers, and local AI adapters. Plugins must declare each capability and file type before installation.
+The only supported permission is `search:read`. Actions run against RecallX's local keyword index and may filter by category or file extension. Manifests are limited to 64 KB and strictly validated. Arbitrary code, extra fields, URLs, unknown permissions, and unsupported filters are rejected. Users confirm installation and can remove plugins in Privacy Center.
 
-## Required isolation before execution is enabled
+## Future extension points
 
-- Run each plugin in a separate, resource-limited process with a versioned JSON-lines protocol.
-- Pass only the selected file bytes or metadata for the current operation; deny arbitrary filesystem, network, shell, and database access by default.
-- Require explicit per-plugin consent for additional permissions and provide a visible disable/uninstall control.
-- Validate protocol payload sizes, timeouts, output schemas, and plugin signatures; terminate plugins that exceed limits.
-- Never let plugin output bypass RecallX's untrusted-document handling or source citation requirements.
-
-The executable host, installer, permissions UI, SDK, sample plugin, and compatibility guarantees remain future work. Contributions should first propose the protocol and threat model in an issue.
+Parser or model adapters require a cross-platform OS sandbox before they can run safely. Any later plugin system must deny unrestricted filesystem, shell, database, and network access, and must validate message sizes, timeouts, output schemas, and plugin signatures.

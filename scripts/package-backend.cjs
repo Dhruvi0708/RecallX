@@ -27,9 +27,8 @@ const args = [
   '-m', 'PyInstaller', '--noconfirm', '--clean', '--onedir', '--name', 'recallx-api',
   '--distpath', path.join(backend, 'dist'), '--workpath', path.join(backend, 'build'),
   '--paths', backend,
-  '--collect-all', 'fastembed', '--collect-all', 'rapidocr', '--collect-all', 'onnxruntime',
-  '--collect-all', 'uvicorn', '--collect-all', 'fastapi', '--collect-all', 'pymupdf',
-  '--collect-all', 'cv2', '--collect-all', 'numpy', '--collect-all', 'tokenizers', '--collect-all', 'watchdog',
+  '--collect-all', 'fastembed', '--collect-all', 'rapidocr',
+  '--collect-all', 'pymupdf', '--collect-all', 'cv2',
   path.join(backend, 'recallx_api', 'launcher.py'),
 ]
 const result = spawnSync(python, args, { cwd: backend, stdio: 'inherit', windowsHide: true })

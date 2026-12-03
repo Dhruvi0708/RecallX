@@ -17,6 +17,7 @@ MAX_IMAGE_PIXELS = 40_000_000
 MAX_ARCHIVE_TEXT_BYTES = 20 * 1024 * 1024
 MAX_ARCHIVE_MEMBER_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 500
+OCR_DPI = 160
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py",
     ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".log", ".yaml",
@@ -135,7 +136,7 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
                         texts.append("")
                         page_texts.append("")
                         continue
-                    pixmap = page.get_pixmap(dpi=160, alpha=False)
+                    pixmap = page.get_pixmap(dpi=OCR_DPI, alpha=False)
                     rgb = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(pixmap.height, pixmap.width, pixmap.n)
                     image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
                     page_text, lines = _ocr_image(image, pixmap.width, pixmap.height, page.number + 1)

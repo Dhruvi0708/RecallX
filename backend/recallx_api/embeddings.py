@@ -19,6 +19,25 @@ CHUNK_OVERLAP_CHARACTERS = 180
 MAX_CHUNKS_PER_FILE = 300
 QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 _MODEL_LOCK = threading.RLock()
+_PROCESSING_MODE = "balanced"
+
+
+def configure_runtime(offline_mode: bool | None = None, processing_mode: str | None = None) -> None:
+    """Apply opt-in offline and low-CPU preferences before loading local models."""
+    global _PROCESSING_MODE
+    if processing_mode is not None:
+        if processing_mode not in {"balanced", "quiet"}:
+            raise ValueError("Choose balanced or quiet processing mode.")
+        with _MODEL_LOCK:
+            _PROCESSING_MODE = processing_mode
+            _engine.cache_clear()
+    if offline_mode is not None:
+        if offline_mode:
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        else:
+            os.environ.pop("HF_HUB_OFFLINE", None)
+            os.environ.pop("TRANSFORMERS_OFFLINE", None)
 
 
 def model_cache_path() -> Path:
@@ -33,7 +52,7 @@ def _engine():
     return TextEmbedding(
         model_name=MODEL_NAME,
         cache_dir=str(model_cache_path()),
-        threads=max(1, min(4, os.cpu_count() or 1)),
+        threads=1 if _PROCESSING_MODE == "quiet" else max(1, min(4, os.cpu_count() or 1)),
     )
 
 

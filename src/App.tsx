@@ -132,7 +132,7 @@ function ThemeButton({ dark, onToggle }: { dark: boolean; onToggle: () => void }
   </button>
 }
 
-function PrivacyCenter({ report, models, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onClearModel }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onClearModel: () => void }) {
+function PrivacyCenter({ report, models, plugins, ollamaPull, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onRuntimeSettings, onDiagnostics, onInstallPlugin, onRemovePlugin, onRunPluginAction, onPullOllama, onRemoveOllama, onClearModel }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; plugins: RecallXPlugin[]; ollamaPull: RecallXOllamaPull | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onRuntimeSettings: (offlineMode: boolean, processingMode: 'balanced' | 'quiet') => void; onDiagnostics: () => void; onInstallPlugin: () => void; onRemovePlugin: (plugin: RecallXPlugin) => void; onRunPluginAction: (plugin: RecallXPlugin, action: RecallXPlugin['actions'][number]) => void; onPullOllama: () => void; onRemoveOllama: (modelName: string) => void; onClearModel: () => void }) {
   return <><section className="intro-block"><div><p className="page-eyebrow">YOUR DATA, YOUR CONTROL</p><h1>Privacy center</h1><p className="intro-copy">See what RecallX keeps on this computer and remove indexed data whenever you want.</p></div><button className="collection-open" onClick={onRefresh}>Refresh report</button></section>
     {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span></div>}
     {loading && !report ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Reading your local index…</strong></div> : report && <>
@@ -140,10 +140,14 @@ function PrivacyCenter({ report, models, loading, error, onRefresh, onMore, onFo
       <section className="privacy-section"><header><div><p className="section-kicker">STORED ON THIS DEVICE</p><h2>Indexed folders</h2><p>RecallX stores paths, file details, extracted text, OCR, and search data in its local SQLite index.</p></div></header>{report.folders.length ? report.folders.map(folder => <article className="privacy-folder" key={folder.folder_id}><div><strong>{folder.name}</strong><code>{folder.path}</code><small>{folder.file_count.toLocaleString()} files · {formatBytes(folder.size_bytes)} · {folder.text_characters.toLocaleString()} text characters</small></div><button className="collection-delete" title={`Remove ${folder.name} indexed data`} aria-label={`Remove ${folder.name} indexed data`} onClick={() => onRemoveFolder(folder.folder_id, folder.name)}><Trash2 size={16} /></button></article>) : <p className="section-description">No folders are indexed.</p>}</section>
       <section className="privacy-section"><header><div><p className="section-kicker">FILE INVENTORY · {report.file_count.toLocaleString()} TOTAL</p><h2>What’s searchable</h2><p>Showing each indexed filename, location, format, original size, and extracted text length. Original documents are not copied here.</p></div></header><div className="privacy-file-list">{report.files.map(file => <article key={file.file_id}><span className="privacy-file-main"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span><span className="privacy-file-meta">{file.extension} · {formatBytes(file.size_bytes)} · {file.text_characters.toLocaleString()} chars</span><button className="collection-delete" title={`Forget ${file.name} in RecallX`} aria-label={`Forget ${file.name} in RecallX`} onClick={() => onForgetFile(file.file_id, file.name)}><Trash2 size={15} /></button></article>)}</div>{report.offset + report.files.length < report.file_count && <button className="timeline-load-more" onClick={onMore} disabled={loading}>{loading ? 'Loading…' : `Show next ${Math.min(100, report.file_count - report.offset - report.files.length)} files`}</button>}</section>
       <section className="privacy-section privacy-actions-section"><header><div><p className="section-kicker">HISTORY AND RESET</p><h2>Clear local data</h2><p>These actions keep original files untouched. RecallX asks you to confirm before removing indexed folders or resetting the local library.</p></div></header><div className="privacy-action-row"><div><strong>Clear search and activity history</strong><small>Also clears the private Ask Your Files conversation saved in this app.</small></div><button className="collection-open" onClick={onClearHistory}>Clear history</button></div><div className="privacy-action-row danger-row"><div><strong>Reset all RecallX data</strong><small>Remove the index, pinned notes, collections, and local activity. Add folders again to rebuild.</small></div><button className="danger-button" onClick={onReset}>Reset local library</button></div></section>
-      <section className="privacy-section"><header><div><p className="section-kicker">BACKUP AND RECOVERY</p><h2>Back up or restore your library</h2><p>Backups contain your local index, extracted text, OCR, notes, and saved collections. Store the backup somewhere private.</p></div></header><div className="privacy-backup-actions"><button className="collection-open" onClick={onBackup}>Create a backup</button><button className="collection-open" onClick={onRestore}>Restore from backup</button></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">BACKUP AND RECOVERY</p><h2>Back up or restore your library</h2><p>Backups contain your local index, extracted text, OCR, notes, saved collections, preferences, and installed search-plugin manifests. Store the backup somewhere private.</p></div></header><div className="privacy-backup-actions"><button className="collection-open" onClick={onBackup}>Create a backup</button><button className="collection-open" onClick={onRestore}>Restore from backup</button></div></section>
       <section className="privacy-section"><header><div><p className="section-kicker">ACTIVITY MEMORY</p><h2>Control activity tracking</h2><p>RecallX only observes changes inside folders you selected. Turn off tracking to stop recording and clear existing activity events.</p></div></header><div className="privacy-activity-controls"><label><input type="checkbox" checked={report.activity_tracking} onChange={event => onActivitySettings(event.target.checked, report.activity_retention_days)} /><span>Record future file changes</span></label><label><span>Keep observed activity</span><select value={report.activity_retention_days} onChange={event => onActivitySettings(report.activity_tracking, Number(event.target.value))}><option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option><option value={3650}>10 years</option></select></label></div></section>
-      <section className="privacy-section"><header><div><p className="section-kicker">LOCAL AI MODEL</p><h2>Meaning-search model</h2><p>The embedding model stays in this local cache. Removing it also clears the saved vector index; RecallX downloads it again if you rebuild meaning search.</p></div></header><div className="privacy-model-row"><div><strong>{models?.downloaded ? `${models.model_name} · ${formatBytes(models.cache_bytes)}` : `${models?.model_name || 'BAAI/bge-small-en-v1.5'} · not downloaded`}</strong><small>{models?.cache_path || 'Model cache information is unavailable.'} · {models?.semantic_status || 'checking'}</small></div><button className="danger-button" onClick={onClearModel} disabled={!models?.downloaded || models.semantic_status === 'indexing'}>Remove local model</button></div><p className="privacy-model-note">Ollama and its answer models are installed and managed separately in Ollama. RecallX does not remove them.</p></section>
-      <section className="privacy-note"><LockKeyhole size={17} /><div><strong>Privacy limits</strong><p>Files and index stay under your Windows user profile and OS permissions. The index is not encrypted separately. The local meaning model downloads only when you enable semantic indexing; Ask Your Files uses Ollama if installed. Nothing is sent to RecallX servers and telemetry is not enabled.</p></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">DEVICE AND PERFORMANCE</p><h2>Offline and processing controls</h2><p>Offline mode blocks model downloads and keeps AI features limited to models already installed on this computer. File indexing and keyword search continue to work.</p></div></header><div className="privacy-activity-controls"><label><input type="checkbox" checked={report.offline_mode} onChange={event => onRuntimeSettings(event.target.checked, report.processing_mode)} /><span>Keep AI model access offline</span></label><label><span>Processing mode</span><select value={report.processing_mode} onChange={event => onRuntimeSettings(report.offline_mode, event.target.value as 'balanced' | 'quiet')}><option value="balanced">Balanced · up to 4 CPU threads</option><option value="quiet">Quiet · 1 CPU thread, lighter OCR</option></select></label></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">SUPPORT</p><h2>Privacy-safe diagnostics</h2><p>Export app health counts and version details for troubleshooting. The file excludes folder paths, filenames, queries, notes, and indexed content.</p></div></header><button className="collection-open" onClick={onDiagnostics}>Export diagnostics JSON</button></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">DEVELOPER ECOSYSTEM</p><h2>Local search plugins</h2><p>Install declarative plugin manifests with search shortcuts. Plugins cannot run code, access files directly, or use the network.</p></div><button className="collection-open" onClick={onInstallPlugin}>Install a plugin</button></header>{plugins.length ? <div className="privacy-plugin-list">{plugins.map(plugin => <article key={plugin.id}><div><strong>{plugin.name} <small>v{plugin.version}</small></strong><code>{plugin.id}</code><p>{plugin.description}</p><small>Permission: read-only local search · {plugin.actions.length} actions</small><div className="privacy-plugin-actions">{plugin.actions.map(action => <button className="collection-open" key={action.id} onClick={() => onRunPluginAction(plugin, action)}>{action.label}</button>)}</div></div><button className="collection-delete" title={`Remove ${plugin.name}`} aria-label={`Remove ${plugin.name}`} onClick={() => onRemovePlugin(plugin)}><Trash2 size={16} /></button></article>)}</div> : <p className="section-description">No plugins installed. Choose a trusted JSON manifest to add local search actions.</p>}</section>
+      <section className="privacy-section"><header><div><p className="section-kicker">LOCAL AI MODEL</p><h2>Meaning-search model</h2><p>The embedding model stays in this local cache. Removing it also clears the saved vector index; RecallX downloads it again if you rebuild meaning search.</p></div></header><div className="privacy-model-row"><div><strong>{models?.downloaded ? `${models.model_name} · ${formatBytes(models.cache_bytes)}` : `${models?.model_name || 'BAAI/bge-small-en-v1.5'} · not downloaded`}</strong><small>{models?.cache_path || 'Model cache information is unavailable.'} · {models?.semantic_status || 'checking'}</small></div><button className="danger-button" onClick={onClearModel} disabled={!models?.downloaded || models.semantic_status === 'indexing'}>Remove local model</button></div><p className="privacy-model-note">Ollama answer models can be managed in the next section.</p></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">LOCAL ANSWER MODEL</p><h2>Ollama model manager</h2><p>Manage Ollama models on this computer. Model downloads are large and remain under Ollama’s own local storage.</p></div></header>{models?.ollama_running ? <><div className="privacy-model-row"><div><strong>{models.answer_model}</strong><small>{models.ollama_models.some(model => model.name === models.answer_model) ? 'Installed and ready for Ask Your Files.' : 'Required model is not installed.'}</small></div>{models.ollama_models.some(model => model.name === models.answer_model) ? <button className="danger-button" onClick={() => onRemoveOllama(models.answer_model)}>Remove</button> : <button className="collection-open" onClick={onPullOllama} disabled={report.offline_mode || ollamaPull?.status === 'downloading'}>Download answer model</button>}</div>{ollamaPull && <div className="ollama-download-status" role="status"><div><strong>{ollamaPull.status === 'failed' ? 'Download failed' : ollamaPull.status === 'complete' ? 'Model ready' : ollamaPull.phase}</strong><span>{ollamaPull.error || `${ollamaPull.progress}%${ollamaPull.total ? ` · ${formatBytes(ollamaPull.completed)} of ${formatBytes(ollamaPull.total)}` : ''}`}</span></div><div className="progress-track"><span className="progress-fill" style={{ width: `${ollamaPull.progress}%` }} /></div></div>}{models.ollama_models.filter(model => model.name !== models.answer_model).map(model => <div className="privacy-model-row privacy-ollama-model" key={model.name}><div><strong>{model.name}</strong><small>{formatBytes(model.size)} · installed in Ollama</small></div><button className="danger-button" onClick={() => onRemoveOllama(model.name)}>Remove</button></div>)}</> : <p className="section-description">Ollama is not running. Install and start Ollama to download or remove local answer models.</p>}</section>
+      <section className="privacy-note"><LockKeyhole size={17} /><div><strong>Privacy limits</strong><p>Files and index stay under your OS user profile and account permissions. The index is not encrypted separately. Offline mode prevents RecallX model downloads; it does not disconnect your computer from the internet. The local meaning model downloads only when you enable semantic indexing; Ask Your Files uses Ollama if installed. Nothing is sent to RecallX servers and telemetry is not enabled.</p></div></section>
       <p className="privacy-db-location">Database: <code>{report.database_path}</code> · {formatBytes(report.database_bytes)}</p>
     </>}</>
 }
@@ -489,6 +493,8 @@ function MainApp() {
   const [annotations, setAnnotations] = useState<RecallXAnnotation[]>([])
   const [privacyReport, setPrivacyReport] = useState<RecallXPrivacyReport | null>(null)
   const [privacyModels, setPrivacyModels] = useState<RecallXPrivacyModels | null>(null)
+  const [plugins, setPlugins] = useState<RecallXPlugin[]>([])
+  const [ollamaPull, setOllamaPull] = useState<RecallXOllamaPull | null>(null)
   const [privacyLoading, setPrivacyLoading] = useState(false)
   const [privacyError, setPrivacyError] = useState('')
   const [serviceOnline, setServiceOnline] = useState(false)
@@ -651,6 +657,29 @@ function MainApp() {
     return () => { active = false; window.clearTimeout(timer) }
   }, [semanticJobId])
 
+  useEffect(() => {
+    if (!ollamaPull?.job_id || !['queued', 'downloading'].includes(ollamaPull.status) || !window.recallx) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const status = await window.recallx!.getOllamaPullStatus(ollamaPull.job_id)
+        if (!active) return
+        setOllamaPull(status)
+        if (['complete', 'failed'].includes(status.status)) {
+          if (status.status === 'complete') {
+            void loadPrivacyReport()
+            void refreshAnswerStatus()
+          }
+        } else timer = window.setTimeout(poll, 1100)
+      } catch (reason) {
+        if (active) setOllamaPull(current => current ? { ...current, status: 'failed', error: reason instanceof Error ? reason.message : 'Model download status is unavailable.' } : current)
+      }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [ollamaPull?.job_id])
+
   const selectedFolder = folders.find(folder => folder.folderId === activeFolderId)
   const scanRunning = Boolean(scan && ['queued', 'scanning', 'cancelling'].includes(scan.status))
   const timelineGroups = useMemo(() => {
@@ -681,9 +710,10 @@ function MainApp() {
     setPrivacyLoading(true)
     setPrivacyError('')
     try {
-      const [next, models] = await Promise.all([window.recallx.getPrivacyReport(offset), window.recallx.getPrivacyModels()])
+      const [next, models, savedPlugins] = await Promise.all([window.recallx.getPrivacyReport(offset), window.recallx.getPrivacyModels(), window.recallx.listPlugins()])
       setPrivacyReport(current => append && current ? { ...next, files: [...current.files, ...next.files] } : next)
       setPrivacyModels(models)
+      setPlugins(savedPlugins)
     } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The local privacy report could not be loaded.') }
     finally { setPrivacyLoading(false) }
   }
@@ -720,6 +750,51 @@ function MainApp() {
   async function saveActivityPrivacy(enabled: boolean, retentionDays: number) {
     try { const saved = await window.recallx?.saveActivityPrivacy({ enabled, retentionDays }); if (saved) await loadPrivacyReport() }
     catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Activity privacy settings could not be saved.') }
+  }
+
+  async function saveRuntimePrivacy(offlineMode: boolean, processingMode: 'balanced' | 'quiet') {
+    try { const saved = await window.recallx?.saveRuntimePreferences({ offlineMode, processingMode }); if (saved) await loadPrivacyReport() }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Offline and processing settings could not be saved.') }
+  }
+
+  async function exportPrivacyDiagnostics() {
+    try { await window.recallx?.exportDiagnostics() }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Diagnostics could not be exported.') }
+  }
+
+  async function installLocalPlugin() {
+    try { const installed = await window.recallx?.installPlugin(); if (installed) setPlugins(await window.recallx!.listPlugins()) }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The search plugin could not be installed.') }
+  }
+
+  async function removeLocalPlugin(plugin: RecallXPlugin) {
+    try { if (await window.recallx?.removePlugin(plugin.id, plugin.name)) setPlugins(await window.recallx!.listPlugins()) }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The search plugin could not be removed.') }
+  }
+
+  async function runLocalPluginAction(plugin: RecallXPlugin, action: RecallXPlugin['actions'][number]) {
+    try {
+      const results = await window.recallx?.runPluginSearch(plugin.id, action.id)
+      if (!results) return
+      setPage('search'); setSearchQuery(action.query); setSearchSubmittedQuery(action.query); setSearchResults(results); setSearchHasRun(true)
+      setSearchIntent([`${plugin.name}: ${action.label}`])
+    } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The plugin search could not run.') }
+  }
+
+  async function pullLocalOllamaModel() {
+    try {
+      const started = await window.recallx?.pullOllamaModel()
+      if (started) setOllamaPull({ job_id: started.job_id, model_name: '', status: 'queued', phase: 'Waiting', progress: 0, total: 0, completed: 0 })
+    } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The Ollama model could not be downloaded.') }
+  }
+
+  async function removeLocalOllamaModel(modelName: string) {
+    try {
+      if (await window.recallx?.removeOllamaModel(modelName)) {
+        await Promise.all([loadPrivacyReport(), refreshAnswerStatus()])
+      }
+    }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The Ollama model could not be removed.') }
   }
 
   async function clearLocalModel() {
@@ -1117,7 +1192,7 @@ function MainApp() {
           <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} history={askHistory.slice(0, -2)} onOpenFile={openDiscoveredFile} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} favoriteIds={annotations.filter(item => item.pinned).map(item => item.file_id)} onToggleFavorite={toggleFavorite} />
-        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'privacy' ? <PrivacyCenter report={privacyReport} models={privacyModels} loading={privacyLoading} error={privacyError} onRefresh={() => void loadPrivacyReport()} onMore={() => void loadPrivacyReport((privacyReport?.offset || 0) + (privacyReport?.files.length || 0), true)} onForgetFile={(id, name) => void forgetIndexedFile(id, name)} onRemoveFolder={(id, name) => void removeIndexedFolder(id, name)} onClearHistory={() => void clearLocalHistory()} onReset={() => void resetLocalLibrary()} onBackup={() => void backupLocalLibrary()} onRestore={() => void restoreLocalLibrary()} onActivitySettings={(enabled, retention) => void saveActivityPrivacy(enabled, retention)} onClearModel={() => void clearLocalModel()} /> : page === 'timeline' ? <>
+        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'privacy' ? <PrivacyCenter report={privacyReport} models={privacyModels} plugins={plugins} ollamaPull={ollamaPull} loading={privacyLoading} error={privacyError} onRefresh={() => void loadPrivacyReport()} onMore={() => void loadPrivacyReport((privacyReport?.offset || 0) + (privacyReport?.files.length || 0), true)} onForgetFile={(id, name) => void forgetIndexedFile(id, name)} onRemoveFolder={(id, name) => void removeIndexedFolder(id, name)} onClearHistory={() => void clearLocalHistory()} onReset={() => void resetLocalLibrary()} onBackup={() => void backupLocalLibrary()} onRestore={() => void restoreLocalLibrary()} onActivitySettings={(enabled, retention) => void saveActivityPrivacy(enabled, retention)} onRuntimeSettings={(offline, mode) => void saveRuntimePrivacy(offline, mode)} onDiagnostics={() => void exportPrivacyDiagnostics()} onInstallPlugin={() => void installLocalPlugin()} onRemovePlugin={plugin => void removeLocalPlugin(plugin)} onRunPluginAction={(plugin, action) => void runLocalPluginAction(plugin, action)} onPullOllama={() => void pullLocalOllamaModel()} onRemoveOllama={name => void removeLocalOllamaModel(name)} onClearModel={() => void clearLocalModel()} /> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}

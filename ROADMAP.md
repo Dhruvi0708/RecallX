@@ -1,45 +1,45 @@
 # RecallX roadmap: features 16–22
 
-Status reflects the current repository. “Partial” means a foundation exists but some roadmap bullets remain.
+Status reflects the current codebase. Platform-specific release work is marked separately because it cannot be completed or signed from a single Windows development machine.
 
-## 16. Privacy Control Center — partial
+## 16. Privacy Control Center — substantially implemented
 
-**Implemented:** exact paged local file inventory and selected folder paths; `.recallxignore` exclusions; confirmed per-file/per-folder index removal; search/activity/Ask-history clearing; confirmed full index reset; activity tracking and retention controls; SQLite backup and restore with integrity validation; documented storage and privacy limits; no telemetry by default.
+**Implemented:** paged local inventory; `.recallxignore`; confirmed per-file, per-folder, and full-index deletion; saved-search/activity history controls and retention; verified SQLite backup/restore; semantic and Ollama model controls; offline mode; balanced/quiet processing preferences; diagnostics export containing aggregate health data without paths, filenames, queries, or document contents; local search-plugin install/remove controls with strict manifest validation and explicit consent.
 
-**Still needed:** separately encrypted index and key management; in-app download/removal controls for semantic and Ollama model weights; a global offline switch; explicit-consent UI for future external data sources.
+**Remaining:** separately encrypted database and OS-backed key management; consent UI for any future external data sources. The app currently has no document-cloud integration or telemetry.
 
-## 17. Performance and system optimization — partial
+## 17. Performance and system optimization — substantially implemented
 
-**Implemented:** SQLite indexes for folder/date, category/size, and activity queries; bounded search, preview, OCR, archive, and semantic batches; background watcher worker; capped embedding CPU threads; metadata fingerprints for duplicate reporting.
+**Implemented:** indexed SQLite filters; bounded search, preview, OCR, archive, and semantic batches; background file watcher; CPU-thread and OCR-resolution controls; content-hash extraction cache for unchanged files; cache pruning; reproducible synthetic 10k/100k library benchmark with platform, latency, and Python traced-allocation output; reduced packaged ONNX Runtime collection.
 
-**Still needed:** OCR caching; configurable CPU/battery mode; optional GPU support; virtualized result rendering; reproducible 10k/100k-file benchmarks, startup/search latency and memory measurements; package-size reduction.
+**Remaining:** optional GPU inference; virtualized large-result rendering; full process RSS and cold-start measurements across representative hardware. The benchmark's traced Python allocations are not total process memory.
 
-## 18. Security and reliability — partial
+## 18. Security and reliability — implemented foundations
 
-**Implemented:** Electron context isolation, sandbox, Node integration disabled, narrow validated IPC, strict navigation checks and CSP; authenticated loopback API; resolved path containment; bounded archive parsing; untrusted prompt passages and citation validation; SQLite migrations; startup watcher reconciliation; verified backups and restore; dependency lockfiles.
+**Implemented:** Electron context isolation, sandbox, Node integration disabled, validated IPC, navigation controls and CSP; authenticated loopback API; resolved path containment; bounded archive parsing; prompt-source and citation checks; versioned SQLite migrations; watcher reconciliation; integrity-checked backups; dependency audit workflows; supported-file open allowlist; privacy-safe diagnostic export; tests for cache, offline controls, plugins, and recovery paths.
 
-**Still needed:** automated dependency vulnerability scanning, comprehensive file-opening allowlist policy, privacy-safe diagnostic log export, corruption/crash recovery fault injection, and a wider malicious-document corpus.
+**Remaining:** broad malicious-document corpus, dedicated fault-injection and crash-recovery suite, and repeatable automated installer/upgrade testing on clean machines.
 
-## 19. Plugin and developer ecosystem — design documented
+## 19. Plugin and developer ecosystem — safe local-search plugins implemented
 
-**Implemented:** a proposed manifest, extension points, least-privilege permissions, process-isolation requirements, and contribution boundary in [`plugins/README.md`](plugins/README.md).
+**Implemented:** installable JSON search manifests, strict schema/permission validation, local-only read-only search actions, native consent and removal confirmations, example manifest, and Privacy Center management. RecallX does not execute third-party code.
 
-**Still needed:** executable plugin host, sandbox, permissions UI, install/remove flow, SDK, parser/search/model integrations, and working example plugins. RecallX does not execute third-party plugin code.
+**Remaining:** parser/model adapter SDK and executable plugins. These require a cross-platform sandbox before supporting code execution.
 
-## 20. Cross-platform support — partial
+## 20. Cross-platform support — packages/workflows prepared
 
-**Implemented:** native package scripts for Windows x64, Linux x64 (AppImage/DEB), and the current macOS host architecture (DMG/ZIP); cross-platform CI checks and manual native package workflows.
+**Implemented:** native packaging configuration for Windows x64, Linux x64 (AppImage/DEB), and macOS host architecture (DMG/ZIP); manual native package workflow; package smoke-check script; SHA-256 generation; signed-release workflow; Windows installer can be built unsigned.
 
-**Still needed:** clean-machine install/uninstall verification, Windows ARM64, macOS Intel and Apple Silicon matrix, Linux watcher/shortcut checks, code signing/notarization, signed auto-updates, and publishing versioned GitHub releases. The local Windows package and SHA-256 checksum are generated; the installer is unsigned.
+**Remaining:** validate clean installs/upgrades and smoke checks on hosted OS runners; Windows ARM64 and macOS Intel/Apple Silicon package matrix; code-signing and Apple notarization certificates; signed auto-updates; published versioned releases. The current local Windows smoke test cannot run in this environment because Electron itself exits with Windows `0x80000003`, including for the standalone runtime.
 
-## 21. Automated testing and quality assurance — partial
+## 21. Automated testing and quality assurance — core checks implemented
 
-**Implemented:** unit coverage for scanning, parsers/OCR paths, semantic search, privacy storage, backup/restore, archive safety, plus GitHub Actions build and test checks.
+**Implemented:** backend tests for scanning, extraction, semantic search, privacy/storage, plugins, diagnostics, and cache behavior; Electron file-opening policy tests; cross-platform CI build/test and dependency audits; package smoke-check workflow step; local 10k/100k benchmark.
 
-**Still needed:** Electron end-to-end and watcher suites, systematic citation/OCR evaluation, large-library and memory-leak tests, crash recovery, offline behavior, and installer/upgrade regression runs.
+**Remaining:** successful hosted CI/release runs, Electron UI end-to-end and watcher suites, systematic OCR/citation quality evaluation, memory-leak and installer/upgrade regression runs.
 
-## 22. Open-source launch and documentation — partial
+## 22. Open-source launch and documentation — launch materials prepared
 
-**Implemented:** AGPLv3 license, README, architecture, contribution guide, code of conduct, security policy, issue/PR templates, changelog, roadmap, plugin design notes, brand palette, static landing page with latest Windows download link, direct dependency/model notices.
+**Implemented:** AGPLv3 license, README, architecture, contribution guide, code of conduct, security policy, changelog, roadmap, plugin documentation and sample, brand notes, static landing page, third-party license inventory generator and bundled license texts, GitHub Pages deployment workflow, signed release workflow and checksum generation.
 
-**Still needed:** verified app screenshots, animated demos and product video; configure and test GitHub Pages; publish signed/versioned GitHub releases with checksums; third-party notices and model-license inventory; good-first-issue labeling and community launch.
+**Remaining:** verified screenshots/demos, successful Pages deployment and versioned release publication, community issue labeling and launch. Signed publishing needs repository signing secrets and a version tag matching `package.json`; those credentials are not present in this workspace.

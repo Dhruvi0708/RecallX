@@ -1,0 +1,57 @@
+const { spawnSync } = require('node:child_process')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const net = require('node:net')
+
+const root = path.resolve(__dirname, '..')
+const release = path.join(root, 'release')
+const executable = process.platform === 'win32'
+  ? path.join(release, 'win-unpacked', 'RecallX.exe')
+  : process.platform === 'darwin'
+    ? findFile(release, file => file.endsWith(`${path.sep}Contents${path.sep}MacOS${path.sep}RecallX`))
+    : findFile(release, file => file.endsWith(`${path.sep}linux-unpacked${path.sep}RecallX`))
+
+runSmokeTest().catch(error => { console.error(error); process.exitCode = 1 })
+
+async function runSmokeTest() {
+  if (!executable || !fs.existsSync(executable)) throw new Error(`Packaged RecallX app was not found under ${release}.`)
+  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'recallx-smoke-'))
+  const smokeLog = path.join(temporaryDirectory, 'smoke.log')
+  const port = await choosePort()
+  const args = process.platform === 'linux' ? ['-a', executable, '--smoke-test', '--enable-logging=stderr'] : ['--smoke-test', '--enable-logging=stderr']
+  const command = process.platform === 'linux' ? 'xvfb-run' : executable
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 180000, env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true', RECALLX_DATA_DIR: temporaryDirectory, RECALLX_API_PORT: String(port), RECALLX_SMOKE_LOG: smokeLog } })
+  const log = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, 'utf8') : ''
+  const resolvedTemporary = fs.realpathSync(temporaryDirectory)
+  if (path.dirname(resolvedTemporary) !== fs.realpathSync(os.tmpdir()) || !path.basename(resolvedTemporary).startsWith('recallx-smoke-')) throw new Error('Refusing to remove an unexpected smoke-test directory.')
+  fs.rmSync(temporaryDirectory, { recursive: true, force: true })
+  if (result.error) throw result.error
+  if (result.status !== 0 || !log.includes('API OK') || !log.includes('UI OK')) throw new Error(`Packaged startup check failed (${result.status}).\n${log}\n${result.stdout || ''}\n${result.stderr || ''}`)
+  process.stdout.write(`${log}Packaged startup passed.\n`)
+}
+
+function choosePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      server.close(error => error ? reject(error) : resolve(address.port))
+    })
+  })
+}
+
+function findFile(directory, predicate) {
+  if (!fs.existsSync(directory)) return null
+  const stack = [directory]
+  while (stack.length) {
+    const current = stack.pop()
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const candidate = path.join(current, entry.name)
+      if (entry.isDirectory()) stack.push(candidate)
+      else if (predicate(candidate)) return candidate
+    }
+  }
+  return null
+}
