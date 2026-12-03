@@ -515,5 +515,40 @@ body.quick-search-window #root { height:100%; padding:10px }
 .favorite-toggle.is-favorite { border-color:color-mix(in srgb,var(--leaf) 50%,var(--line)); background:color-mix(in srgb,var(--leaf) 15%,var(--surface)); color:var(--leaf-ink); }
 .favorite-toggle.is-favorite svg { fill:currentColor; }
 .format-footnote { margin:12px 0 0; color:var(--muted); font-size:10px; line-height:1.5; }
+.privacy-stats { margin:16px 0; }
+.privacy-section { margin:15px 0; padding:17px; border:1px solid var(--line); border-radius:12px; background:var(--surface); }
+.privacy-section>header h2 { margin:3px 0; color:var(--ink); font-size:17px; }
+.privacy-section>header p:last-child { max-width:780px; margin:6px 0 12px; color:var(--muted); font-size:11px; line-height:1.55; }
+.privacy-folder { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:11px 0; border-top:1px solid var(--line); }
+.privacy-folder>div { display:grid; gap:4px; min-width:0; }
+.privacy-folder strong { color:var(--ink); font-size:12px; }
+.privacy-folder code,.privacy-db-location code { color:var(--muted); font-size:10px; overflow-wrap:anywhere; }
+.privacy-folder small { color:var(--muted); font-size:10px; }
+.privacy-file-list { max-height:440px; overflow:auto; border-top:1px solid var(--line); }
+.privacy-file-list article { display:flex; align-items:center; gap:9px; padding:8px 4px; border-bottom:1px solid var(--line); }
+.privacy-file-main { display:grid; flex:1; min-width:0; gap:3px; }
+.privacy-file-main strong { overflow:hidden; color:var(--ink); font-size:11px; text-overflow:ellipsis; white-space:nowrap; }
+.privacy-file-main small { overflow:hidden; color:var(--muted); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
+.privacy-file-meta { flex:none; color:var(--muted); font-size:9px; }
+.privacy-actions-section { border-color:color-mix(in srgb,#b86552 25%,var(--line)); }
+.privacy-action-row { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-top:1px solid var(--line); }
+.privacy-action-row>div { display:grid; gap:4px; }
+.privacy-action-row strong { color:var(--ink); font-size:11px; }
+.privacy-action-row small { color:var(--muted); font-size:10px; }
+.privacy-backup-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.privacy-activity-controls { display:flex; flex-wrap:wrap; align-items:center; gap:18px; }
+.privacy-activity-controls label { display:flex; align-items:center; gap:8px; color:var(--body); font-size:11px; }
+.privacy-activity-controls input { accent-color:var(--leaf-ink); }
+.privacy-activity-controls select { padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:var(--surface-soft); color:var(--ink); font:inherit; font-size:10px; }
+.privacy-model-row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.privacy-model-row>div { display:grid; min-width:0; gap:4px; }
+.privacy-model-row strong { color:var(--ink); font-size:11px; }
+.privacy-model-row small,.privacy-model-note { color:var(--muted); font-size:9px; overflow-wrap:anywhere; }
+.privacy-model-note { margin:9px 0 0; }
+.danger-button { padding:8px 11px; border:1px solid #bd7665; border-radius:7px; background:color-mix(in srgb,#bd7665 12%,var(--surface)); color:#9e4c3c; font:inherit; font-size:10px; font-weight:700; cursor:pointer; }
+.privacy-note { display:flex; gap:10px; margin:16px 0 8px; padding:14px; border:1px solid var(--line); border-radius:10px; background:var(--surface-soft); color:var(--leaf-ink); }
+.privacy-note strong { color:var(--ink); font-size:11px; }
+.privacy-note p { margin:5px 0 0; color:var(--body); font-size:10px; line-height:1.6; }
+.privacy-db-location { color:var(--muted); font-size:9px; overflow-wrap:anywhere; }
 @media(max-width:920px) { .dashboard-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
-@media(max-width:520px) { .dashboard-grid { grid-template-columns:1fr; } .rediscovery-connection { grid-template-columns:1fr; } .rediscovery-connection>svg { transform:rotate(90deg); } .declutter-bars>div { grid-template-columns:minmax(70px,1fr) minmax(50px,1fr) auto; gap:6px; } }
+@media(max-width:520px) { .dashboard-grid { grid-template-columns:1fr; } .rediscovery-connection { grid-template-columns:1fr; } .rediscovery-connection>svg { transform:rotate(90deg); } .declutter-bars>div { grid-template-columns:minmax(70px,1fr) minmax(50px,1fr) auto; gap:6px; } .privacy-file-meta { display:none; } .privacy-action-row { align-items:flex-start; flex-direction:column; } }

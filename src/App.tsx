@@ -6,7 +6,7 @@ import {
   History, LockKeyhole, Moon, Plus, Search, Settings2, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X,
 } from 'lucide-react'
 
-type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections' | 'discover'
+type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections' | 'discover' | 'privacy'
 type FolderItem = RecallXFolder & { scan?: RecallXScan; watching?: boolean }
 
 const fileGroups = [
@@ -130,6 +130,22 @@ function ThemeButton({ dark, onToggle }: { dark: boolean; onToggle: () => void }
   return <button className="theme-button" onClick={onToggle} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'} title={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
     {dark ? <Sun size={17} /> : <Moon size={17} />}<span>{dark ? 'Light mode' : 'Dark mode'}</span>
   </button>
+}
+
+function PrivacyCenter({ report, models, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onClearModel }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onClearModel: () => void }) {
+  return <><section className="intro-block"><div><p className="page-eyebrow">YOUR DATA, YOUR CONTROL</p><h1>Privacy center</h1><p className="intro-copy">See what RecallX keeps on this computer and remove indexed data whenever you want.</p></div><button className="collection-open" onClick={onRefresh}>Refresh report</button></section>
+    {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span></div>}
+    {loading && !report ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Reading your local index…</strong></div> : report && <>
+      <section className="privacy-stats summary-grid"><div className="summary-card"><span>Files indexed</span><strong>{report.file_count.toLocaleString()}</strong></div><div className="summary-card"><span>Extracted text</span><strong>{report.text_characters.toLocaleString()} chars</strong></div><div className="summary-card"><span>Saved searches</span><strong>{report.saved_searches.toLocaleString()}</strong></div><div className="summary-card"><span>Activity events</span><strong>{report.activity_events.toLocaleString()}</strong></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">STORED ON THIS DEVICE</p><h2>Indexed folders</h2><p>RecallX stores paths, file details, extracted text, OCR, and search data in its local SQLite index.</p></div></header>{report.folders.length ? report.folders.map(folder => <article className="privacy-folder" key={folder.folder_id}><div><strong>{folder.name}</strong><code>{folder.path}</code><small>{folder.file_count.toLocaleString()} files · {formatBytes(folder.size_bytes)} · {folder.text_characters.toLocaleString()} text characters</small></div><button className="collection-delete" title={`Remove ${folder.name} indexed data`} aria-label={`Remove ${folder.name} indexed data`} onClick={() => onRemoveFolder(folder.folder_id, folder.name)}><Trash2 size={16} /></button></article>) : <p className="section-description">No folders are indexed.</p>}</section>
+      <section className="privacy-section"><header><div><p className="section-kicker">FILE INVENTORY · {report.file_count.toLocaleString()} TOTAL</p><h2>What’s searchable</h2><p>Showing each indexed filename, location, format, original size, and extracted text length. Original documents are not copied here.</p></div></header><div className="privacy-file-list">{report.files.map(file => <article key={file.file_id}><span className="privacy-file-main"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span><span className="privacy-file-meta">{file.extension} · {formatBytes(file.size_bytes)} · {file.text_characters.toLocaleString()} chars</span><button className="collection-delete" title={`Forget ${file.name} in RecallX`} aria-label={`Forget ${file.name} in RecallX`} onClick={() => onForgetFile(file.file_id, file.name)}><Trash2 size={15} /></button></article>)}</div>{report.offset + report.files.length < report.file_count && <button className="timeline-load-more" onClick={onMore} disabled={loading}>{loading ? 'Loading…' : `Show next ${Math.min(100, report.file_count - report.offset - report.files.length)} files`}</button>}</section>
+      <section className="privacy-section privacy-actions-section"><header><div><p className="section-kicker">HISTORY AND RESET</p><h2>Clear local data</h2><p>These actions keep original files untouched. RecallX asks you to confirm before removing indexed folders or resetting the local library.</p></div></header><div className="privacy-action-row"><div><strong>Clear search and activity history</strong><small>Also clears the private Ask Your Files conversation saved in this app.</small></div><button className="collection-open" onClick={onClearHistory}>Clear history</button></div><div className="privacy-action-row danger-row"><div><strong>Reset all RecallX data</strong><small>Remove the index, pinned notes, collections, and local activity. Add folders again to rebuild.</small></div><button className="danger-button" onClick={onReset}>Reset local library</button></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">BACKUP AND RECOVERY</p><h2>Back up or restore your library</h2><p>Backups contain your local index, extracted text, OCR, notes, and saved collections. Store the backup somewhere private.</p></div></header><div className="privacy-backup-actions"><button className="collection-open" onClick={onBackup}>Create a backup</button><button className="collection-open" onClick={onRestore}>Restore from backup</button></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">ACTIVITY MEMORY</p><h2>Control activity tracking</h2><p>RecallX only observes changes inside folders you selected. Turn off tracking to stop recording and clear existing activity events.</p></div></header><div className="privacy-activity-controls"><label><input type="checkbox" checked={report.activity_tracking} onChange={event => onActivitySettings(event.target.checked, report.activity_retention_days)} /><span>Record future file changes</span></label><label><span>Keep observed activity</span><select value={report.activity_retention_days} onChange={event => onActivitySettings(report.activity_tracking, Number(event.target.value))}><option value={7}>7 days</option><option value={30}>30 days</option><option value={90}>90 days</option><option value={365}>1 year</option><option value={3650}>10 years</option></select></label></div></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">LOCAL AI MODEL</p><h2>Meaning-search model</h2><p>The embedding model stays in this local cache. Removing it also clears the saved vector index; RecallX downloads it again if you rebuild meaning search.</p></div></header><div className="privacy-model-row"><div><strong>{models?.downloaded ? `${models.model_name} · ${formatBytes(models.cache_bytes)}` : `${models?.model_name || 'BAAI/bge-small-en-v1.5'} · not downloaded`}</strong><small>{models?.cache_path || 'Model cache information is unavailable.'} · {models?.semantic_status || 'checking'}</small></div><button className="danger-button" onClick={onClearModel} disabled={!models?.downloaded || models.semantic_status === 'indexing'}>Remove local model</button></div><p className="privacy-model-note">Ollama and its answer models are installed and managed separately in Ollama. RecallX does not remove them.</p></section>
+      <section className="privacy-note"><LockKeyhole size={17} /><div><strong>Privacy limits</strong><p>Files and index stay under your Windows user profile and OS permissions. The index is not encrypted separately. The local meaning model downloads only when you enable semantic indexing; Ask Your Files uses Ollama if installed. Nothing is sent to RecallX servers and telemetry is not enabled.</p></div></section>
+      <p className="privacy-db-location">Database: <code>{report.database_path}</code> · {formatBytes(report.database_bytes)}</p>
+    </>}</>
 }
 
 function StatusPill({ online }: { online: boolean }) {
@@ -471,6 +487,10 @@ function MainApp() {
   const [discoverLoading, setDiscoverLoading] = useState(false)
   const [discoverError, setDiscoverError] = useState('')
   const [annotations, setAnnotations] = useState<RecallXAnnotation[]>([])
+  const [privacyReport, setPrivacyReport] = useState<RecallXPrivacyReport | null>(null)
+  const [privacyModels, setPrivacyModels] = useState<RecallXPrivacyModels | null>(null)
+  const [privacyLoading, setPrivacyLoading] = useState(false)
+  const [privacyError, setPrivacyError] = useState('')
   const [serviceOnline, setServiceOnline] = useState(false)
   const [indexingStatus, setIndexingStatus] = useState<RecallXIndexingStatus | null>(null)
   const [folders, setFolders] = useState<FolderItem[]>([])
@@ -574,6 +594,7 @@ function MainApp() {
 
   useEffect(() => {
     if (page === 'discover') void loadDiscover(discoverTab)
+    if (page === 'privacy') void loadPrivacyReport()
   }, [page, discoverTab])
 
   useEffect(() => {
@@ -653,6 +674,66 @@ function MainApp() {
     try { setDiscoverPayload(await window.recallx.discover(section)) }
     catch (reason) { setDiscoverError(reason instanceof Error ? reason.message : 'The discovery view could not be loaded.') }
     finally { setDiscoverLoading(false) }
+  }
+
+  async function loadPrivacyReport(offset = 0, append = false) {
+    if (!window.recallx) return
+    setPrivacyLoading(true)
+    setPrivacyError('')
+    try {
+      const [next, models] = await Promise.all([window.recallx.getPrivacyReport(offset), window.recallx.getPrivacyModels()])
+      setPrivacyReport(current => append && current ? { ...next, files: [...current.files, ...next.files] } : next)
+      setPrivacyModels(models)
+    } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The local privacy report could not be loaded.') }
+    finally { setPrivacyLoading(false) }
+  }
+
+  async function forgetIndexedFile(fileId: number, name: string) {
+    try { if (await window.recallx?.forgetIndexedFile(fileId, name)) { setAnnotations(items => items.filter(item => item.file_id !== fileId)); await loadPrivacyReport() } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The file could not be removed from the index.') }
+  }
+
+  async function removeIndexedFolder(folderId: string, name: string) {
+    const bridge = window.recallx
+    if (!bridge) return
+    try { if (await bridge.removeIndexedFolder(folderId, name)) { setFolders((await bridge.listFolders()).map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching }))); await loadPrivacyReport(); void bridge.getSemanticStatus().then(setSemanticStatus) } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The indexed folder could not be removed.') }
+  }
+
+  async function clearLocalHistory() {
+    try { if (await window.recallx?.clearPrivacyHistory()) { setSearchHistory([]); setAskHistory([]); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-quick-searches'); await loadPrivacyReport() } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Local history could not be cleared.') }
+  }
+
+  async function resetLocalLibrary() {
+    const bridge = window.recallx
+    if (!bridge) return
+    try { if (await bridge.resetPrivacyData()) { setFolders([]); setAnnotations([]); setCollections([]); setSearchHistory([]); setSearchResults([]); setTimelineFiles([]); setAnswer(null); setAskHistory([]); setPrivacyReport(null); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-quick-searches'); localStorage.removeItem('recallx-quick-files'); await loadPrivacyReport(); void bridge.getSemanticStatus().then(setSemanticStatus) } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The RecallX library could not be reset.') }
+  }
+
+  async function backupLocalLibrary() {
+    try { await window.recallx?.backupPrivacyData() }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The RecallX backup could not be created.') }
+  }
+
+  async function saveActivityPrivacy(enabled: boolean, retentionDays: number) {
+    try { const saved = await window.recallx?.saveActivityPrivacy({ enabled, retentionDays }); if (saved) await loadPrivacyReport() }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Activity privacy settings could not be saved.') }
+  }
+
+  async function clearLocalModel() {
+    const bridge = window.recallx
+    if (!bridge) return
+    try { if (await bridge.clearPrivacyModel()) { setSemanticStatus(await bridge.getSemanticStatus()); await loadPrivacyReport() } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The meaning-search model could not be removed.') }
+  }
+
+  async function restoreLocalLibrary() {
+    const bridge = window.recallx
+    if (!bridge) return
+    try { if (await bridge.restorePrivacyData()) { const [saved, localSemantic, savedCollections, savedAnnotations] = await Promise.all([bridge.listFolders(), bridge.getSemanticStatus(), bridge.listCollections(), bridge.discover('favorites')]); setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching }))); setSemanticStatus(localSemantic); setCollections(savedCollections); setAnnotations(savedAnnotations as RecallXAnnotation[]); await loadPrivacyReport() } }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The RecallX backup could not be restored.') }
   }
 
   async function openDiscoveredFile(fileId: number) {
@@ -978,6 +1059,7 @@ function MainApp() {
         <button className={page === 'folders' ? 'nav-link active' : 'nav-link'} title="My folders" aria-label="My folders" onClick={() => setPage('folders')}><span className="nav-symbol"><HardDrive size={17} /></span>My folders<span className="nav-badge">{folders.length}</span></button>
         <button className={page === 'timeline' ? 'nav-link active' : 'nav-link'} title="Knowledge timeline" aria-label="Knowledge timeline" onClick={() => { setPage('timeline'); void loadTimeline() }}><span className="nav-symbol"><Clock3 size={17} /></span>Timeline</button>
         <button className={page === 'discover' ? 'nav-link active' : 'nav-link'} title="Discover memories" aria-label="Discover memories" onClick={() => setPage('discover')}><span className="nav-symbol"><Sparkles size={17} /></span>Discover</button>
+        <button className={page === 'privacy' ? 'nav-link active' : 'nav-link'} title="Privacy center" aria-label="Privacy center" onClick={() => setPage('privacy')}><span className="nav-symbol"><ShieldCheck size={17} /></span>Privacy center</button>
         <button className={page === 'collections' ? 'nav-link active' : 'nav-link'} title="Smart collections" aria-label="Smart collections" onClick={() => setPage('collections')}><span className="nav-symbol"><Bookmark size={17} /></span>Collections<span className="nav-badge">{collections.length}</span></button>
       </nav>
       <div className="sidebar-tip"><span className="tip-icon"><LockKeyhole size={16} /></span><strong>Your files stay yours</strong><p>RecallX indexes files on this computer. It never uploads them.</p></div>
@@ -985,7 +1067,7 @@ function MainApp() {
     </aside>
 
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections', discover: 'Discover' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><button className="theme-button" onClick={() => { setPreferencesError(''); setSettingsOpen(true) }}><Settings2 size={17} /><span>Preferences</span></button><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
+      <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections', discover: 'Discover', privacy: 'Privacy center' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><button className="theme-button" onClick={() => { setPreferencesError(''); setSettingsOpen(true) }}><Settings2 size={17} /><span>Preferences</span></button><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> LOCAL DISCOVERY · YOUR LIBRARY</span></section>
@@ -1035,7 +1117,7 @@ function MainApp() {
           <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} history={askHistory.slice(0, -2)} onOpenFile={openDiscoveredFile} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} favoriteIds={annotations.filter(item => item.pinned).map(item => item.file_id)} onToggleFavorite={toggleFavorite} />
-        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'timeline' ? <>
+        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'privacy' ? <PrivacyCenter report={privacyReport} models={privacyModels} loading={privacyLoading} error={privacyError} onRefresh={() => void loadPrivacyReport()} onMore={() => void loadPrivacyReport((privacyReport?.offset || 0) + (privacyReport?.files.length || 0), true)} onForgetFile={(id, name) => void forgetIndexedFile(id, name)} onRemoveFolder={(id, name) => void removeIndexedFolder(id, name)} onClearHistory={() => void clearLocalHistory()} onReset={() => void resetLocalLibrary()} onBackup={() => void backupLocalLibrary()} onRestore={() => void restoreLocalLibrary()} onActivitySettings={(enabled, retention) => void saveActivityPrivacy(enabled, retention)} onClearModel={() => void clearLocalModel()} /> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}

@@ -10,6 +10,7 @@ RecallX is a local-first desktop app that helps people find information across t
 - Keep selected folders up to date with local file-system monitoring. New and changed supported files are indexed incrementally; deleted and moved files are removed from their old paths. The persistent, debounced work queue resumes after an app restart, and indexing failures are retried automatically.
 - Exclude private or noisy content by adding a `.recallxignore` text file to a selected folder. Put one glob pattern per line (for example `Personal/**`, `*.tmp`, or `node_modules/`); comments can start with `#`. The exclusions are applied during scans, background updates, and startup reconciliation.
 - Preview indexed PDFs by page, view extracted text from Office documents, spreadsheets, Markdown and code, zoom images, and play supported audio/video files directly in RecallX. Quick Recall also has a preview action.
+- Inspect exactly which folders and files are indexed in the Privacy Center. Remove selected index entries, clear history, control activity retention, reset the local library, or create and restore a SQLite backup. File removals never delete the original unless you choose the separate confirmed Recycle Bin action.
 - Discover screenshot categories and topics, related-file graphs, folder-based project suggestions, observed file-activity sessions, and exact or near-duplicate documents from the Discover workspace.
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.
@@ -26,11 +27,27 @@ RecallX is a local-first desktop app that helps people find information across t
 - See scan progress, stop an active scan, and review file counts by type.
 - Switch between light and dark appearance. The choice is remembered on this device.
 
-RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not modify or upload original files. Semantic indexing downloads model weights once from Hugging Face when the user enables it; document contents and embeddings remain local. AI answers use a local Ollama model, so questions and retrieved passages stay on this device and do not incur hosted model usage charges. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`) and archives are listed as metadata but do not yet have text extraction.
+RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not modify or upload original files. ZIP and EPUB archives are read in place; bounded text members are indexed in memory without extracting archive paths to disk. Semantic indexing downloads model weights once from Hugging Face when the user enables it; document contents and embeddings remain local. AI answers use a local Ollama model, so questions and retrieved passages stay on this device and do not incur hosted model usage charges. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`) still do not have text extraction.
 
 After installing this update, scan your folders again to add OCR text, screenshot preview data, visual similarity hashes, and exact-duplicate fingerprints to existing library entries. Activity sessions record changes observed from this update onward; older history is not reconstructed.
 
-Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and markup files, ZIP metadata, and common audio/video formats for file search and preview. Exact duplicate fingerprints are currently calculated for supported files up to 64 MB; larger files are skipped to keep indexing responsive. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
+Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and configuration files, ZIP, EPUB, and common audio/video formats for file search and preview. Exact duplicate fingerprints are currently calculated for supported files up to 64 MB; larger files are skipped to keep indexing responsive. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
+
+## Privacy and data
+
+Open the **Privacy Center** in RecallX to review indexed folder paths and file metadata, control activity tracking and retention, remove indexed entries, clear history, or back up and restore the local library. Use a `.recallxignore` file in a selected folder to exclude private paths; one glob pattern per line. Full reset and destructive index actions require a native confirmation dialog. Read [SECURITY.md](SECURITY.md) for the reporting policy and [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and trust boundaries.
+
+The SQLite index is not encrypted separately; access follows the current OS account's file permissions. Model downloads are initiated only when the user enables semantic indexing. Audio/video playback is supported, but transcription is not. No telemetry is enabled by default.
+
+## Project docs
+
+- [Development roadmap and implementation status](ROADMAP.md)
+- [Architecture](ARCHITECTURE.md)
+- [Contributing](CONTRIBUTING.md)
+- [Plugin architecture proposal](plugins/README.md)
+- [Static landing page](docs/index.html)
+- [Brand notes](docs/BRAND.md)
+- [Third-party software and model notices](THIRD_PARTY_NOTICES.md)
 
 ## Stack
 

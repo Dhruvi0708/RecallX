@@ -1,0 +1,51 @@
+name: Native desktop packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            script: package:win
+            artifact: release/RecallX-*-Windows-*.exe
+          - os: ubuntu-latest
+            script: package:linux
+            artifact: release/RecallX-*-Linux-*
+          - os: macos-latest
+            script: package:mac
+            artifact: release/RecallX-*-macOS-*
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Linux native libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libxcb1
+      - run: npm ci
+      - run: python -m venv backend/.venv
+      - name: Install backend dependencies (Windows)
+        if: runner.os == 'Windows'
+        run: backend/.venv/Scripts/python.exe -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
+      - name: Install backend dependencies (Unix)
+        if: runner.os != 'Windows'
+        run: backend/.venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
+      - name: Build native package
+        run: npm run ${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RecallX-${{ runner.os }}
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error

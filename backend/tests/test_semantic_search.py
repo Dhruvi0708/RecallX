@@ -72,7 +72,7 @@ def test_semantic_index_job_and_search_route_use_local_passages(tmp_path, monkey
         "files_seen": 1, "supported_count": 1, "unsupported_count": 0, "total_bytes": 35,
         "errors_count": 0, "file_types": {"Document": 1},
     })
-    monkeypatch.setattr(api, "_engine", lambda: object())
+    monkeypatch.setattr(api, "prepare_model", lambda: object())
     monkeypatch.setattr(api, "chunk_text", lambda _: ["Plants turn sunlight into chemical energy."])
     monkeypatch.setattr(api, "embed_passages", lambda _: [np.asarray([1.0, 0.0, 0.0], dtype=np.float32)])
     monkeypatch.setattr(api, "embed_query", lambda _: np.asarray([1.0, 0.0, 0.0], dtype=np.float32))
@@ -81,7 +81,7 @@ def test_semantic_index_job_and_search_route_use_local_passages(tmp_path, monkey
     started = api.start_semantic_index(tasks)
     task = tasks.tasks[0]
     task.func(*task.args, **task.kwargs)
-    matches = api.search_semantically("How do plants get energy?")
+    matches = api.search_semantically("How do plants get energy?", file_ids=None)
 
     assert api.get_semantic_index_job(started["job_id"])["status"] == "complete"
     assert get_semantic_status()["status"] == "ready"

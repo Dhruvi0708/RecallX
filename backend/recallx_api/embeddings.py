@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import functools
 import os
+import shutil
+import threading
 from pathlib import Path
 from typing import Iterable
 
@@ -16,6 +18,7 @@ MAX_CHUNK_CHARACTERS = 1200
 CHUNK_OVERLAP_CHARACTERS = 180
 MAX_CHUNKS_PER_FILE = 300
 QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+_MODEL_LOCK = threading.RLock()
 
 
 def model_cache_path() -> Path:
@@ -32,6 +35,23 @@ def _engine():
         cache_dir=str(model_cache_path()),
         threads=max(1, min(4, os.cpu_count() or 1)),
     )
+
+
+def prepare_model():
+    with _MODEL_LOCK:
+        return _engine()
+
+
+def clear_model_cache() -> int:
+    """Remove cached embedding weights after active local inference finishes."""
+    with _MODEL_LOCK:
+        _engine.cache_clear()
+        directory = model_cache_path()
+        if not directory.exists():
+            return 0
+        removed_bytes = sum(path.stat().st_size for path in directory.rglob("*") if path.is_file())
+        shutil.rmtree(directory)
+        return removed_bytes
 
 
 def chunk_text(content: str) -> list[str]:
@@ -59,11 +79,13 @@ def embed_passages(passages: Iterable[str]) -> list[np.ndarray]:
     values = list(passages)
     if not values:
         return []
-    return [np.asarray(vector, dtype=np.float32) for vector in _engine().passage_embed(values, batch_size=32)]
+    with _MODEL_LOCK:
+        return [np.asarray(vector, dtype=np.float32) for vector in _engine().passage_embed(values, batch_size=32)]
 
 
 def embed_query(query: str) -> np.ndarray:
-    vector = next(iter(_engine().query_embed(QUERY_INSTRUCTION + query)), None)
+    with _MODEL_LOCK:
+        vector = next(iter(_engine().query_embed(QUERY_INSTRUCTION + query)), None)
     if vector is None:
         raise ValueError("The semantic search model returned no query vector.")
     return np.asarray(vector, dtype=np.float32)

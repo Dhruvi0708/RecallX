@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "description": "Private, local-first file and knowledge search for your desktop.",
   "author": "RecallX contributors",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
@@ -14,9 +15,9 @@
     "electron:preview": "npm run build && concurrently -k \"node scripts/start-local-api.cjs\" \"wait-on tcp:8765 && electron .\"",
     "backend:package": "node scripts/package-backend.cjs",
     "icon:mac": "sh scripts/create-mac-icon.sh",
-    "package:win": "node scripts/check-build-platform.cjs win32 && npm run build && npm run backend:package && electron-builder --win nsis --x64",
-    "package:linux": "node scripts/check-build-platform.cjs linux && npm run build && npm run backend:package && electron-builder --linux AppImage deb --x64",
-    "package:mac": "node scripts/check-build-platform.cjs mac && npm run build && npm run icon:mac && npm run backend:package && electron-builder --mac dmg zip"
+    "package:win": "node scripts/check-build-platform.cjs win32 && npm run build && npm run backend:package && electron-builder --win nsis --x64 && node scripts/write-checksums.cjs release",
+    "package:linux": "node scripts/check-build-platform.cjs linux && npm run build && npm run backend:package && electron-builder --linux AppImage deb --x64 && node scripts/write-checksums.cjs release",
+    "package:mac": "node scripts/check-build-platform.cjs mac && npm run build && npm run icon:mac && npm run backend:package && electron-builder --mac dmg zip && node scripts/write-checksums.cjs release"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",
@@ -45,7 +46,9 @@
     "files": ["dist/**/*", "electron/**/*", "package.json"],
     "extraResources": [
       { "from": "backend/dist/recallx-api", "to": "recallx-api", "filter": ["**/*"] },
-      { "from": "assets/recallx-icon.png", "to": "recallx-icon.png" }
+      { "from": "assets/recallx-icon.png", "to": "recallx-icon.png" },
+      { "from": "LICENSE", "to": "LICENSE" },
+      { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" }
     ],
     "win": {
       "icon": "assets/recallx.ico",

@@ -35,6 +35,28 @@ def test_extracts_shared_string_values_from_xlsx(tmp_path) -> None:
     assert "Deadlock prevention strategies" in extract_text(path)
 
 
+def test_reads_epub_and_zip_text_without_extracting_archive_paths(tmp_path) -> None:
+    for extension in ("zip", "epub"):
+        path = tmp_path / f"book.{extension}"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("OEBPS/chapter1.xhtml", "<html><body>Remembered chapter passage</body></html>")
+            archive.writestr("../../outside.txt", "Archive member remains in memory")
+
+        text = extract_text(path)
+
+        assert "Remembered chapter passage" in text
+        assert "Archive member remains in memory" in text
+        assert not (tmp_path.parent / "outside.txt").exists()
+
+
+def test_skips_high_compression_ratio_archive_member(tmp_path) -> None:
+    path = tmp_path / "compressed.zip"
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("notes.txt", "a" * (1024 * 1024))
+
+    assert extract_text(path) == ""
+
+
 def test_ocr_extracts_image_text_and_normalized_boxes(tmp_path, monkeypatch) -> None:
     path = tmp_path / "screenshot.png"
     Image.new("RGB", (100, 50), "white").save(path)

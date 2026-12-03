@@ -105,7 +105,7 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
 
     extension = path.suffix.casefold()
     if extension in {".zip", ".epub"}:
-        return _archive_text(path)
+        return _archive_text(path), [], []
     if extension in IMAGE_EXTENSIONS:
         import cv2
 
@@ -169,6 +169,8 @@ def extract_text(path: Path) -> str:
         return ""
 
     extension = path.suffix.casefold()
+    if extension in {".zip", ".epub"}:
+        return _archive_text(path)
     if extension in TEXT_EXTENSIONS:
         raw = path.read_bytes()
         text = raw.decode("utf-8-sig", errors="replace")

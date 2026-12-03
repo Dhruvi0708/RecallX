@@ -1,0 +1,25 @@
+name: Bug report
+description: Report a reproducible RecallX issue
+body:
+  - type: markdown
+    attributes:
+      value: Do not attach private documents, extracted text, API tokens, or full personal folder paths.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Include the result you expected and the result you saw.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: RecallX version and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true

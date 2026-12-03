@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest an improvement to RecallX
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem should this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like RecallX to do?
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Data and privacy
+      options:
+        - label: I have described whether the idea needs access to file contents, the network, or an external account.

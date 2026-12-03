@@ -1,8 +1,9 @@
-const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard, session } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { randomBytes, randomUUID } = require('node:crypto')
+const { fileURLToPath } = require('node:url')
 const { recallxDataDirectory } = require('./app-data.cjs')
 
 const apiUrl = 'http://127.0.0.1:8765'
@@ -86,8 +87,33 @@ async function startBundledApi() {
 
 function assertTrustedSender(event) {
   const senderUrl = event.senderFrame?.url || ''
-  const trusted = senderUrl.startsWith('file://') || senderUrl.startsWith('http://127.0.0.1:5173/') || senderUrl === 'http://127.0.0.1:5173'
+  let trusted = false
+  try {
+    const parsed = new URL(senderUrl)
+    trusted = process.argv.includes('--dev-server')
+      ? parsed.origin === 'http://127.0.0.1:5173'
+      : parsed.protocol === 'file:' && path.resolve(fileURLToPath(parsed)) === path.resolve(__dirname, '..', 'dist', 'index.html')
+  } catch {}
   if (!trusted) throw new Error('RecallX refused a request from an untrusted page.')
+}
+
+function allowTrustedExternal(url) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'https:' && parsed.hostname === 'ollama.com') void shell.openExternal(parsed.href)
+  } catch {}
+  return { action: 'deny' }
+}
+
+function installContentSecurityPolicy() {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({ responseHeaders: {
+      ...details.responseHeaders,
+      'Content-Security-Policy': ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"],
+      'X-Content-Type-Options': ['nosniff'],
+      'Referrer-Policy': ['no-referrer'],
+    } })
+  })
 }
 
 async function callLocalApi(route, init) {
@@ -126,6 +152,83 @@ ipcMain.handle('recallx:check-api', async event => {
 ipcMain.handle('recallx:list-folders', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/folders')
+})
+
+ipcMain.handle('recallx:privacy-report', async (event, offset = 0) => {
+  assertTrustedSender(event)
+  const safeOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000000)) : 0
+  return callLocalApi(`/api/privacy/report?limit=100&offset=${safeOffset}`)
+})
+
+ipcMain.handle('recallx:privacy-activity', async (event, settings) => {
+  assertTrustedSender(event)
+  const body = { enabled: Boolean(settings?.enabled), retention_days: [7, 30, 90, 365, 3650].includes(settings?.retentionDays) ? settings.retentionDays : 90 }
+  return callLocalApi('/api/privacy/activity', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:privacy-models', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/privacy/models')
+})
+
+ipcMain.handle('recallx:privacy-clear-model', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove the local meaning model?', message: 'Delete RecallX’s downloaded embedding model and its meaning-search index?', detail: 'The model can be downloaded again when you enable meaning search. Ollama models are managed separately in the Ollama app.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/models', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-delete-folder', async (event, folderId, folderName) => {
+  assertTrustedSender(event)
+  if (typeof folderId !== 'string' || !/^[\da-f]{32}$/i.test(folderId)) throw new Error('Invalid indexed folder.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove indexed data', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove this folder from RecallX?', message: 'Delete this folder and its indexed file data from RecallX?', detail: `${String(folderName || 'Selected folder').slice(0, 120)}\nOriginal files on disk will stay untouched.` })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/privacy/folders/${folderId}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-delete-file', async (event, fileId, fileName) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid indexed file.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove indexed data', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Forget this file?', message: 'Delete this file’s indexed text, OCR, tags, and search data from RecallX?', detail: `${String(fileName || 'Selected file').slice(0, 160)}\nThe original file will stay where it is.` })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-clear-history', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Clear history', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Clear local activity?', message: 'Clear saved searches and observed file activity?', detail: 'This does not delete indexed files or originals.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/history', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-reset', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Reset RecallX data'], defaultId: 0, cancelId: 0, title: 'Reset all RecallX data?', message: 'Delete the complete local index, saved collections, notes, and activity history?', detail: 'Original files will not be changed. You will need to add and scan folders again.' })
+  if (answer.response !== 1) return false
+  await callLocalApi('/api/privacy/reset', { method: 'POST' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-backup', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showSaveDialog(mainWindow, { title: 'Back up your RecallX library', defaultPath: path.join(app.getPath('documents'), `RecallX-backup-${new Date().toISOString().slice(0, 10)}.sqlite3`), filters: [{ name: 'RecallX database backup', extensions: ['sqlite3', 'db'] }] })
+  if (result.canceled || !result.filePath) return false
+  await callLocalApi('/api/privacy/backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: result.filePath }) })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-restore', async event => {
+  assertTrustedSender(event)
+  const selected = await dialog.showOpenDialog(mainWindow, { title: 'Choose a RecallX backup', properties: ['openFile'], filters: [{ name: 'RecallX database backup', extensions: ['sqlite3', 'db'] }] })
+  if (selected.canceled || !selected.filePaths[0]) return false
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Restore backup'], defaultId: 0, cancelId: 0, title: 'Replace this RecallX library?', message: 'Restore the selected backup and replace the current local RecallX index?', detail: 'The current RecallX database will be overwritten. Original files on disk are not changed.' })
+  if (answer.response !== 1) return false
+  await callLocalApi('/api/privacy/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: selected.filePaths[0] }) })
+  return true
 })
 
 ipcMain.handle('recallx:indexing-status', async event => {
@@ -442,9 +545,12 @@ function createWindow() {
     }
   })
 
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  window.webContents.setWindowOpenHandler(({ url }) => allowTrustedExternal(url))
   window.webContents.on('will-navigate', (event, destination) => {
-    if (destination.startsWith('file://') || destination.startsWith('http://127.0.0.1:5173')) return
+    const trustedDestination = process.argv.includes('--dev-server')
+      ? (() => { try { return new URL(destination).origin === 'http://127.0.0.1:5173' } catch { return false } })()
+      : (() => { try { const url = new URL(destination); return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '..', 'dist', 'index.html') } catch { return false } })()
+    if (trustedDestination) return
     event.preventDefault()
   })
 
@@ -486,9 +592,12 @@ function showQuickSearch() {
         sandbox: true,
       },
     })
-    quickSearchWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    quickSearchWindow.webContents.setWindowOpenHandler(({ url }) => allowTrustedExternal(url))
     quickSearchWindow.webContents.on('will-navigate', (event, destination) => {
-      if (destination.startsWith('file://') || destination.startsWith('http://127.0.0.1:5173')) return
+      const trustedDestination = process.argv.includes('--dev-server')
+        ? (() => { try { return new URL(destination).origin === 'http://127.0.0.1:5173' } catch { return false } })()
+        : (() => { try { const url = new URL(destination); return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '..', 'dist', 'index.html') } catch { return false } })()
+      if (trustedDestination) return
       event.preventDefault()
     })
     if (process.argv.includes('--dev-server')) {
@@ -529,6 +638,7 @@ function createTray() {
 
 app.whenReady().then(async () => {
   try {
+    installContentSecurityPolicy()
     const preferences = readPreferences()
     quickSearchShortcut = preferences.quickSearchShortcut
     app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, openAsHidden: true })

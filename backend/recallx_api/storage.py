@@ -11,7 +11,7 @@ import threading
 import uuid
 from difflib import SequenceMatcher
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -247,6 +247,19 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                     updated_at TEXT NOT NULL
                 );
                 INSERT INTO schema_migrations(version, applied_at) VALUES (12, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 13:
+            connection.executescript("""
+                CREATE INDEX files_category_size ON files(category, size_bytes DESC);
+                CREATE INDEX files_folder_modified ON files(folder_id, modified_at DESC);
+                CREATE INDEX activity_events_folder_observed ON activity_events(folder_id, observed_at DESC);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (13, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 14:
+            connection.executescript("""
+                CREATE TABLE user_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO user_settings(key,value) VALUES ('activity_tracking','true'),('activity_retention_days','90');
+                INSERT INTO schema_migrations(version, applied_at) VALUES (14, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
@@ -925,13 +938,39 @@ def record_activity_event(folder_id: str, relative_path: str, event_type: str) -
     if event_type not in {"created", "modified", "deleted"}:
         return
     with _connect() as connection:
+        settings = {row["key"]: row["value"] for row in connection.execute("SELECT key,value FROM user_settings WHERE key IN ('activity_tracking','activity_retention_days')")}
+        if settings.get("activity_tracking", "true") != "true":
+            return
+        retention_days = max(1, min(3650, int(settings.get("activity_retention_days", "90"))))
         connection.execute(
             "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at) VALUES (?, ?, ?, ?)",
             (folder_id, relative_path.replace("\\", "/"), event_type, _utc_now()),
         )
         connection.execute(
-            "DELETE FROM activity_events WHERE id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)"
+            "DELETE FROM activity_events WHERE observed_at<? OR id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)",
+            ((datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat(),),
         )
+
+
+def get_activity_preferences() -> dict[str, object]:
+    with _connect() as connection:
+        values = {row["key"]: row["value"] for row in connection.execute("SELECT key,value FROM user_settings WHERE key IN ('activity_tracking','activity_retention_days')")}
+    return {"enabled": values.get("activity_tracking", "true") == "true", "retention_days": int(values.get("activity_retention_days", "90"))}
+
+
+def set_activity_preferences(enabled: bool, retention_days: int) -> dict[str, object]:
+    if retention_days not in {7, 30, 90, 365, 3650}:
+        raise ValueError("Choose an activity retention period from the available options.")
+    with _connect() as connection:
+        connection.executemany("INSERT INTO user_settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [
+            ("activity_tracking", "true" if enabled else "false"), ("activity_retention_days", str(retention_days)),
+        ])
+        if not enabled:
+            connection.execute("DELETE FROM activity_events")
+        else:
+            cutoff = (datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat()
+            connection.execute("DELETE FROM activity_events WHERE observed_at<?", (cutoff,))
+    return {"enabled": enabled, "retention_days": retention_days}
 
 
 def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
@@ -1090,6 +1129,107 @@ def remove_indexed_file(file_id: int) -> bool:
     return cursor.rowcount > 0
 
 
+def privacy_report(limit: int = 100, offset: int = 0) -> dict[str, object]:
+    """Describe exactly what is stored in the local index without returning extracted text."""
+    path = database_path()
+    with _connect() as connection:
+        folders = connection.execute(
+            "SELECT d.id AS folder_id, d.name, d.path, d.last_scanned_at, COUNT(f.id) AS file_count, "
+            "COALESCE(SUM(f.size_bytes),0) AS size_bytes, COALESCE(SUM(length(f.text_content)),0) AS text_characters "
+            "FROM folders d LEFT JOIN files f ON f.folder_id=d.id GROUP BY d.id ORDER BY d.name COLLATE NOCASE"
+        ).fetchall()
+        totals = connection.execute(
+            "SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes),0) AS size_bytes, "
+            "COALESCE(SUM(length(text_content)),0) AS text_characters FROM files"
+        ).fetchone()
+        rows = connection.execute(
+            "SELECT f.id AS file_id, d.name AS folder_name, f.name, f.relative_path, f.extension, f.category, "
+            "f.size_bytes, f.modified_at, length(f.text_content) AS text_characters FROM files f "
+            "JOIN folders d ON d.id=f.folder_id ORDER BY d.name COLLATE NOCASE, f.relative_path COLLATE NOCASE LIMIT ? OFFSET ?",
+            (max(1, min(limit, 250)), max(0, offset)),
+        ).fetchall()
+        activity_count = int(connection.execute("SELECT COUNT(*) FROM activity_events").fetchone()[0])
+        history_count = int(connection.execute("SELECT COUNT(*) FROM search_history").fetchone()[0])
+    database_bytes = 0
+    for database_part in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
+        try:
+            database_bytes += database_part.stat().st_size
+        except OSError:
+            continue
+    activity_preferences = get_activity_preferences()
+    return {
+        "database_path": str(path), "database_bytes": database_bytes, "file_count": int(totals["file_count"]),
+        "indexed_file_bytes": int(totals["size_bytes"]), "text_characters": int(totals["text_characters"]),
+        "activity_events": activity_count, "saved_searches": history_count,
+        "activity_tracking": activity_preferences["enabled"], "activity_retention_days": activity_preferences["retention_days"],
+        "folders": [dict(row) for row in folders],
+        "files": [dict(row) for row in rows], "offset": max(0, offset), "limit": max(1, min(limit, 250)),
+    }
+
+
+def delete_indexed_folder(folder_id: str) -> bool:
+    with _connect() as connection:
+        cursor = connection.execute("DELETE FROM folders WHERE id=?", (folder_id,))
+        if cursor.rowcount:
+            connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready','needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
+    return cursor.rowcount > 0
+
+
+def reset_local_index() -> None:
+    """Clear all indexed files, folders, activity, collections, annotations, and search feedback."""
+    with _connect() as connection:
+        connection.execute("DELETE FROM smart_collections")
+        connection.execute("DELETE FROM folders")
+        connection.execute("DELETE FROM search_history")
+        connection.execute("DELETE FROM search_feedback")
+        connection.execute("DELETE FROM activity_events")
+        connection.execute("UPDATE semantic_state SET status='disabled', indexed_files=0, total_files=0, passage_count=0, error=NULL, updated_at=? WHERE id=1", (_utc_now(),))
+
+
+def clear_activity_history() -> None:
+    with _connect() as connection:
+        connection.execute("DELETE FROM activity_events")
+
+
+def backup_database(destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.resolve() == database_path().resolve():
+        raise ValueError("Choose a backup location outside the RecallX database folder.")
+    with _connect() as source:
+        target = sqlite3.connect(destination)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+
+
+def restore_database(source_path: Path) -> None:
+    source_path = source_path.resolve(strict=True)
+    if source_path == database_path().resolve():
+        raise ValueError("Choose a RecallX backup file, not the active database.")
+    source = sqlite3.connect(f"{source_path.as_uri()}?mode=ro", uri=True)
+    try:
+        check = source.execute("PRAGMA quick_check").fetchone()
+        if not check or check[0] != "ok":
+            raise ValueError("The selected backup did not pass SQLite integrity checks.")
+        tables = {row[0] for row in source.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"schema_migrations", "files", "folders"}.issubset(tables):
+            raise ValueError("The selected file is not a RecallX database backup.")
+        target_path = database_path()
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target = sqlite3.connect(target_path)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+    except sqlite3.DatabaseError as error:
+        raise ValueError("The selected backup could not be read.") from error
+    finally:
+        source.close()
+    with _MIGRATION_LOCK:
+        _READY_PATHS.discard(str(database_path()))
+
+
 def get_indexed_file_text(file_id: int, limit: int = 200_000) -> str | None:
     """Return a bounded copy of extracted text for an explicitly requested local file."""
     with _connect() as connection:
@@ -1134,6 +1274,12 @@ def set_semantic_state(
             "total_files=excluded.total_files, passage_count=excluded.passage_count, error=excluded.error, updated_at=excluded.updated_at",
             (model_name, status, indexed_files, total_files, passage_count, error, _utc_now()),
         )
+
+
+def clear_semantic_index() -> None:
+    with _connect() as connection:
+        connection.execute("DELETE FROM semantic_chunks")
+        connection.execute("UPDATE semantic_state SET status='disabled', indexed_files=0, total_files=0, passage_count=0, error=NULL, updated_at=? WHERE id=1", (_utc_now(),))
 
 
 def get_semantic_status() -> dict[str, object]:

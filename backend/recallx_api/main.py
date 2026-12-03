@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
 from recallx_api.visual_search import hash_distance, perceptual_hash
-from recallx_api.embeddings import MODEL_NAME, _engine, chunk_text, embed_passages, embed_query
+from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query
 from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
@@ -32,6 +32,9 @@ from recallx_api.storage import (
     get_indexed_file_preview,
     set_search_feedback,
     explore_files, activity_timeline, exact_duplicate_groups, get_file_annotations, update_file_annotation, remove_indexed_file,
+    privacy_report, delete_indexed_folder, reset_local_index, clear_activity_history, backup_database, restore_database,
+    set_activity_preferences,
+    clear_semantic_index,
 )
 from recallx_api.watcher import watcher
 
@@ -85,6 +88,15 @@ class FileAnnotationRequest(BaseModel):
     pinned: bool = False
     tags: list[str] = Field(default_factory=list, max_length=12)
     note: str = Field(default="", max_length=1000)
+
+
+class DatabasePathRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class ActivityPreferencesRequest(BaseModel):
+    enabled: bool
+    retention_days: int = Field(ge=7, le=3650)
 
 
 class SmartCollectionRequest(BaseModel):
@@ -197,7 +209,7 @@ def _run_semantic_index(job_id: str) -> None:
         state = get_semantic_status()
         indexed_files = int(state["indexed_files"])
         passage_count = int(state["passage_count"])
-        _engine()  # Downloads the optional model once; all document processing stays local.
+        prepare_model()  # Downloads the optional model once; all document processing stays local.
         last_file_id = 0
         while True:
             batch = semantic_files_to_index(MODEL_NAME, last_file_id)
@@ -305,6 +317,89 @@ def get_folders() -> list[dict[str, object]]:
     for folder in folders:
         folder["watching"] = watcher.is_watching(str(folder["folder_id"]))
     return folders
+
+
+@app.get("/api/privacy/report", tags=["privacy"])
+def get_privacy_report(limit: int = 100, offset: int = 0) -> dict[str, object]:
+    return privacy_report(limit, offset)
+
+
+@app.put("/api/privacy/activity", tags=["privacy"])
+def update_activity_privacy(request: ActivityPreferencesRequest) -> dict[str, object]:
+    try:
+        return set_activity_preferences(request.enabled, request.retention_days)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get("/api/privacy/models", tags=["privacy"])
+def get_local_model_storage() -> dict[str, object]:
+    cache = model_cache_path()
+    try:
+        size_bytes = sum(item.stat().st_size for item in cache.rglob("*") if item.is_file()) if cache.exists() else 0
+    except OSError:
+        size_bytes = 0
+    return {"model_name": MODEL_NAME, "cache_path": str(cache), "cache_bytes": size_bytes,
+            "downloaded": size_bytes > 0, "semantic_status": get_semantic_status()["status"]}
+
+
+@app.delete("/api/privacy/models", tags=["privacy"])
+def remove_local_embedding_model() -> dict[str, object]:
+    status = get_semantic_status()
+    if status["status"] == "indexing":
+        raise HTTPException(status_code=409, detail="Wait for meaning indexing to finish before removing the local model.")
+    try:
+        removed = clear_model_cache()
+        clear_semantic_index()
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="The local model cache could not be removed.") from error
+    return {"removed": True, "bytes_removed": removed}
+
+
+@app.delete("/api/privacy/folders/{folder_id}", tags=["privacy"])
+def delete_privacy_folder(folder_id: str) -> dict[str, bool]:
+    if not re.fullmatch(r"[0-9a-f]{32}", folder_id, re.IGNORECASE):
+        raise HTTPException(status_code=422, detail="Choose a valid indexed folder.")
+    watcher.unwatch(folder_id)
+    if not delete_indexed_folder(folder_id):
+        raise HTTPException(status_code=404, detail="That indexed folder no longer exists.")
+    return {"deleted": True}
+
+
+@app.delete("/api/privacy/history", tags=["privacy"])
+def clear_privacy_history() -> dict[str, bool]:
+    clear_search_history()
+    clear_activity_history()
+    return {"cleared": True}
+
+
+@app.post("/api/privacy/reset", tags=["privacy"])
+def reset_privacy_index() -> dict[str, bool]:
+    watcher.stop()
+    reset_local_index()
+    watcher.start()
+    return {"reset": True}
+
+
+@app.post("/api/privacy/backup", tags=["privacy"])
+def create_privacy_backup(request: DatabasePathRequest) -> dict[str, bool]:
+    try:
+        backup_database(Path(request.path))
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        raise HTTPException(status_code=400, detail=str(error) or "The backup could not be created.") from error
+    return {"created": True}
+
+
+@app.post("/api/privacy/restore", tags=["privacy"])
+def restore_privacy_backup(request: DatabasePathRequest) -> dict[str, bool]:
+    watcher.stop()
+    try:
+        restore_database(Path(request.path))
+    except (OSError, ValueError, sqlite3.DatabaseError) as error:
+        raise HTTPException(status_code=400, detail=str(error) or "The backup could not be restored.") from error
+    finally:
+        watcher.start()
+    return {"restored": True}
 
 
 @app.get("/api/search", tags=["search"])
