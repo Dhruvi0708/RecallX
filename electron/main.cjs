@@ -109,6 +109,11 @@ ipcMain.handle('recallx:list-folders', async event => {
   return callLocalApi('/api/folders')
 })
 
+ipcMain.handle('recallx:indexing-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/indexing/status')
+})
+
 ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
   assertTrustedSender(event)
   const params = new URLSearchParams()
@@ -157,6 +162,12 @@ ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
   const params = new URLSearchParams({ q: query })
   appendSearchFilters(params, filters)
   return callLocalApi(`/api/search?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:search-feedback', async (event, query, fileId, rating) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || !query.trim() || query.length > 300 || !Number.isInteger(fileId) || fileId < 1 || ![-1, 1].includes(rating)) throw new Error('Invalid search feedback.')
+  return callLocalApi('/api/search/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: query.trim(), file_id: fileId, rating }) })
 })
 
 ipcMain.handle('recallx:search-suggestions', async (event, query) => {
@@ -291,10 +302,12 @@ ipcMain.handle('recallx:file-preview', async (event, fileId) => {
     throw new Error(data.detail || 'This image preview is unavailable.')
   }
   const type = response.headers.get('content-type') || 'application/octet-stream'
-  if (!['image/png', 'image/jpeg', 'image/webp'].includes(type)) throw new Error('RecallX received an unsupported preview type.')
+  if (type.includes('application/json')) return { kind: 'document', ...(await response.json()) }
+  if (!/^(image\/(png|jpeg|webp)|audio\/(mpeg|wav|mp4|ogg|flac)|video\/(mp4|webm|quicktime|x-matroska))$/.test(type)) throw new Error('RecallX received an unsupported preview type.')
   const bytes = Buffer.from(await response.arrayBuffer())
-  if (bytes.length > 16 * 1024 * 1024) throw new Error('This image is too large to preview in RecallX.')
-  return `data:${type};base64,${bytes.toString('base64')}`
+  const maxBytes = type.startsWith('image/') ? 16 * 1024 * 1024 : 128 * 1024 * 1024
+  if (bytes.length > maxBytes) throw new Error('This media file is too large to preview in RecallX.')
+  return { kind: type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'audio', dataUrl: `data:${type};base64,${bytes.toString('base64')}`, mimeType: type }
 })
 
 ipcMain.handle('recallx:find-similar-images', async (event, fileId, folderId) => {

@@ -26,6 +26,8 @@ from recallx_api.storage import (
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files, get_indexed_file_text,
     search_suggestions, record_search_history, list_search_history, delete_search_history_item, clear_search_history,
+    get_indexed_file_preview,
+    set_search_feedback,
 )
 from recallx_api.watcher import watcher
 
@@ -80,6 +82,12 @@ class SmartCollectionRequest(BaseModel):
 
 class SearchHistoryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=300)
+
+
+class SearchFeedbackRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=300)
+    file_id: int = Field(ge=1)
+    rating: int = Field(ge=-1, le=1)
 
 
 @dataclass
@@ -333,6 +341,17 @@ def remove_search_history_entry(history_id: int) -> dict[str, bool]:
     return {"deleted": True}
 
 
+@app.post("/api/search/feedback", tags=["search"])
+def submit_search_feedback(request: SearchFeedbackRequest) -> dict[str, bool]:
+    if request.rating not in {-1, 1}:
+        raise HTTPException(status_code=422, detail="Choose helpful or not helpful feedback.")
+    try:
+        set_search_feedback(request.query, request.file_id, request.rating)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"saved": True}
+
+
 @app.get("/api/timeline", tags=["timeline"])
 def knowledge_timeline(period: str = "all", folder_id: str | None = None, category: str | None = None, offset: int = 0) -> list[dict[str, object]]:
     """Browse indexed files by their last modified date."""
@@ -491,7 +510,10 @@ def search_hybrid(
     max_score = max(keyword_weight * 1.45, meaning_weight) / (k + 1)
     results = list(merged.values())
     for item in results:
-        item["score"] = round(min(1.0, float(item["score"]) / max_score), 5)
+        feedback = int(item.get("feedback_rating", 0))
+        if feedback > 0:
+            item.setdefault("match_reasons", []).append("You marked this result useful before")
+        item["score"] = round(min(1.0, float(item["score"]) / max_score) * (1 + feedback * 0.06), 5)
     if sort == "recent":
         results.sort(key=lambda item: (str(item["modified_at"]), float(item["score"])), reverse=True)
     elif sort == "name":
@@ -631,19 +653,27 @@ def find_similar_images(file_id: int, folder_id: str | None = None) -> list[dict
 
 
 @app.get("/api/files/{file_id}/preview", tags=["library"])
-def preview_indexed_image(file_id: int) -> FileResponse:
-    """Preview a supported image only while its path stays inside its indexed folder."""
+def preview_indexed_file(file_id: int):
+    """Return extracted document text or stream supported local media for preview."""
     try:
         indexed = get_indexed_file_path(file_id)
         if indexed is None:
-            raise HTTPException(status_code=404, detail="That image is no longer in the local index.")
+            raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
         path, extension = indexed
-        if extension not in {".png", ".jpg", ".jpeg", ".webp"}:
-            raise HTTPException(status_code=415, detail="Preview is available for indexed images only.")
-        if path.stat().st_size > 16 * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="This image is too large to preview in RecallX.")
-        media_type = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}[extension]
-        return FileResponse(path, media_type=media_type)
+        media_types = {
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+            ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".flac": "audio/flac",
+            ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".mkv": "video/x-matroska",
+        }
+        if extension in media_types:
+            size_limit = 16 * 1024 * 1024 if extension in {".png", ".jpg", ".jpeg", ".webp"} else 128 * 1024 * 1024
+            if path.stat().st_size > size_limit:
+                raise HTTPException(status_code=413, detail="This media file is too large for in-app preview.")
+            return FileResponse(path, media_type=media_types[extension])
+        preview = get_indexed_file_preview(file_id)
+        if preview is None:
+            raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
+        return preview
     except (OSError, ValueError, RuntimeError) as error:
         raise HTTPException(status_code=404, detail="The indexed image could not be opened.") from error
 

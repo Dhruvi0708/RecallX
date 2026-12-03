@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import threading
+import fnmatch
+import functools
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -20,10 +22,50 @@ SUPPORTED_TYPES = {
     ".java": "Code", ".c": "Code", ".cpp": "Code", ".html": "Code", ".css": "Code",
     ".json": "Code", ".xml": "Code", ".md": "Code",
     ".zip": "Archive",
+    ".mp3": "Document", ".wav": "Document", ".m4a": "Document", ".ogg": "Document", ".flac": "Document",
+    ".mp4": "Document", ".webm": "Document", ".mov": "Document", ".mkv": "Document",
 }
 
 SKIPPED_DIRECTORIES = {".git", "node_modules", ".venv", "__pycache__", "dist", "build"}
 PREVIEW_LIMIT = 100
+
+
+@functools.lru_cache(maxsize=128)
+def _ignore_patterns(ignore_file: str, modified_ns: int | None) -> tuple[str, ...]:
+    del modified_ns
+    try:
+        return tuple(
+            line.strip().replace("\\", "/").rstrip("/")
+            for line in Path(ignore_file).read_text(encoding="utf-8-sig").splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
+    except OSError:
+        return ()
+
+
+def is_excluded(root: Path, path: Path) -> bool:
+    """Honor optional, gitignore-style patterns in a selected folder's .recallxignore."""
+    try:
+        relative = path.relative_to(root).as_posix()
+    except ValueError:
+        return True
+    if relative == ".recallxignore":
+        return True
+    ignore_file = root / ".recallxignore"
+    try:
+        modified_ns = ignore_file.stat().st_mtime_ns
+    except OSError:
+        modified_ns = None
+    patterns = _ignore_patterns(str(ignore_file), modified_ns)
+    candidates = [relative]
+    parent = Path(relative).parent
+    while parent.as_posix() not in {".", ""}:
+        candidates.append(parent.as_posix())
+        parent = parent.parent
+    return any(
+        fnmatch.fnmatchcase(candidate, pattern) or ("/" not in pattern and fnmatch.fnmatchcase(Path(candidate).name, pattern))
+        for pattern in patterns for candidate in candidates
+    )
 
 
 def resolve_folder(folder_path: str) -> Path:
@@ -65,13 +107,15 @@ def scan_folder(
                 break
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if entry.name.casefold() not in SKIPPED_DIRECTORIES:
+                    if entry.name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(entry.path)):
                         folders.append(Path(entry.path))
                     continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
                 files_seen += 1
                 extension = Path(entry.name).suffix.casefold()
+                if is_excluded(root, Path(entry.path)):
+                    continue
                 category = SUPPORTED_TYPES.get(extension)
                 if category is None:
                     unsupported_count += 1
@@ -139,6 +183,8 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
         resolved_root = root.resolve(strict=True)
         resolved_path = path.resolve(strict=True)
         if not resolved_path.is_relative_to(resolved_root) or not resolved_path.is_file():
+            return None
+        if is_excluded(resolved_root, resolved_path):
             return None
         if any(part.casefold() in SKIPPED_DIRECTORIES for part in resolved_path.relative_to(resolved_root).parts[:-1]):
             return None

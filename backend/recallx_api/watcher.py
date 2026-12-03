@@ -12,7 +12,7 @@ from typing import Any
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
 
-from recallx_api.scanner import index_file, resolve_folder, SKIPPED_DIRECTORIES, SUPPORTED_TYPES
+from recallx_api.scanner import index_file, is_excluded, resolve_folder, SKIPPED_DIRECTORIES, SUPPORTED_TYPES
 from recallx_api.storage import (
     complete_indexing_event, enqueue_indexing_event, fail_indexing_event, indexing_queue_status,
     indexed_file_metadata, list_watched_folders, pending_indexing_events, remove_watched_path, upsert_watched_file,
@@ -33,6 +33,8 @@ class _FolderHandler(FileSystemEventHandler):
         except ValueError:
             return
         if any(part.casefold() in SKIPPED_DIRECTORIES for part in Path(relative).parts):
+            return
+        if is_excluded(self.root, Path(path)):
             return
         self.service.enqueue(self.folder_id, str(self.root), relative, kind, event.is_directory)
 
@@ -103,9 +105,11 @@ class FolderWatcher:
             indexed_by_fold = {old_path.replace("\\", "/").casefold(): (old_path, value) for old_path, value in indexed.items()}
             current: set[str] = set()
             for directory, directory_names, file_names in os.walk(root):
-                directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES]
+                directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(directory) / name)]
                 for name in file_names:
                     path = Path(directory) / name
+                    if is_excluded(root, path):
+                        continue
                     relative = path.relative_to(root).as_posix()
                     key = relative.replace("\\", "/").casefold()
                     matched = indexed_by_fold.get(key)
@@ -179,9 +183,12 @@ class FolderWatcher:
             if not target.is_dir():
                 return
             for current, directory_names, file_names in os.walk(target):
-                directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES]
+                directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(current) / name)]
                 for name in file_names:
-                    item = index_file(root, Path(current) / name)
+                    target_file = Path(current) / name
+                    if is_excluded(root, target_file):
+                        continue
+                    item = index_file(root, target_file)
                     if item:
                         upsert_watched_file(folder_id, item)
             return

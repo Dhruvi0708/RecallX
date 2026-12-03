@@ -49,6 +49,7 @@ interface RecallXSearchResult extends RecallXScanFile {
   query_suggestion?: string | null
   source_references?: string[]
   match_reasons?: string[]
+  feedback_rating?: -1 | 0 | 1
 }
 
 interface RecallXSearchFilters {
@@ -107,6 +108,16 @@ interface RecallXAnswer {
   model_name: string
 }
 
+interface RecallXFilePreview {
+  kind: 'document' | 'image' | 'audio' | 'video'
+  text?: string
+  pages?: string[]
+  ocr_lines?: Array<{ text: string; confidence: number; box: [number, number, number, number]; page_number?: number }>
+  truncated?: boolean
+  dataUrl?: string
+  mimeType?: string
+}
+
 interface RecallXSmartCollection {
   id: string
   name: string
@@ -126,15 +137,26 @@ interface RecallXTimelineFilters {
   offset?: number
 }
 
+interface RecallXIndexingStatus {
+  active_folders: number
+  queued_events: number
+  failed_events: number
+  processed_events: number
+  errors: number
+  debounce_ms: number
+}
+
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   listFolders: () => Promise<RecallXSavedFolder[]>
+  getIndexingStatus: () => Promise<RecallXIndexingStatus>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   listCollections: () => Promise<RecallXSmartCollection[]>
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
   searchFiles: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXSearchResult[]>
+  setSearchFeedback: (query: string, fileId: number, rating: -1 | 1) => Promise<{ saved: boolean }>
   getSearchSuggestions: (query: string) => Promise<string[]>
   getSearchHistory: () => Promise<RecallXSearchHistoryItem[]>
   recordSearchHistory: (query: string) => Promise<RecallXSearchHistoryItem[]>
@@ -152,7 +174,7 @@ interface RecallXDesktopBridge {
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
   getAnswerStatus: () => Promise<RecallXAnswerStatus>
   answerQuestion: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXAnswer>
-  getFilePreview: (fileId: number) => Promise<string>
+  getFilePreview: (fileId: number) => Promise<RecallXFilePreview>
   findSimilarImages: (fileId: number, folderId?: string) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>

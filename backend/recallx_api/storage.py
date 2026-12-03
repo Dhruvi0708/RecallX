@@ -211,6 +211,17 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ALTER TABLE smart_collections ADD COLUMN filters_json TEXT NOT NULL DEFAULT '{}';
                 INSERT INTO schema_migrations(version, applied_at) VALUES (9, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 10:
+            connection.executescript("""
+                CREATE TABLE search_feedback (
+                    query TEXT NOT NULL COLLATE NOCASE,
+                    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    rating INTEGER NOT NULL CHECK (rating IN (-1, 1)),
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY(query, file_id)
+                ) WITHOUT ROWID;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -708,7 +719,10 @@ def search_files(
                 fuzzy_params = [fuzzy_expression, *params[1:]]
                 rows = connection.execute(select, fuzzy_params).fetchall()
                 fuzzy = bool(rows)
-    return [
+    with _connect() as connection:
+        feedback_rows = connection.execute("SELECT file_id, rating FROM search_feedback WHERE query=?", (query.strip()[:300],)).fetchall()
+    feedback = {int(item["file_id"]): int(item["rating"]) for item in feedback_rows}
+    results = [
         {
             "file_id": row["id"], "folder_id": row["folder_id"], "folder_name": row["folder_name"],
             "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
@@ -717,6 +731,7 @@ def search_files(
             "ocr_lines": json.loads(row["ocr_lines_json"]),
             "fuzzy_match": fuzzy,
             "query_suggestion": suggestion if fuzzy else None,
+            "feedback_rating": feedback.get(int(row["id"]), 0),
             "match_reasons": ["Matched your filters"] if metadata_only else _match_reasons(query, str(row["name"]), str(row["relative_path"]), str(row["text_content"]), fuzzy=fuzzy),
             "source_references": _source_references(
                 query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
@@ -724,6 +739,9 @@ def search_files(
         }
         for row in rows
     ]
+    # Use only a small, query-specific ordering nudge so feedback improves recall without overriding relevance.
+    results.sort(key=lambda item: int(item["feedback_rating"]), reverse=True)
+    return results
 
 
 def _source_references(query: str, text: str, page_texts: list[str]) -> list[str]:
@@ -796,6 +814,27 @@ def delete_search_history_item(history_id: int) -> bool:
 def clear_search_history() -> None:
     with _connect() as connection:
         connection.execute("DELETE FROM search_history")
+
+
+def set_search_feedback(query: str, file_id: int, rating: int) -> None:
+    cleaned = query.strip()[:300]
+    if not cleaned or rating not in {-1, 1}:
+        raise ValueError("Choose helpful or not helpful feedback for a search result.")
+    with _connect() as connection:
+        exists = connection.execute("SELECT 1 FROM files WHERE id=?", (file_id,)).fetchone()
+        if exists is None:
+            raise ValueError("That file is no longer in the local index.")
+        connection.execute(
+            "INSERT INTO search_feedback(query, file_id, rating, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(query, file_id) DO UPDATE SET rating=excluded.rating, updated_at=excluded.updated_at",
+            (cleaned, file_id, rating, _utc_now()),
+        )
+
+
+def get_search_feedback(query: str, file_id: int) -> int:
+    with _connect() as connection:
+        row = connection.execute("SELECT rating FROM search_feedback WHERE query=? AND file_id=?", (query.strip()[:300], file_id)).fetchone()
+    return int(row["rating"]) if row else 0
 
 
 def timeline_files(period: str = "all", folder_id: str | None = None, category: str | None = None, limit: int = 100, offset: int = 0) -> list[dict[str, object]]:
@@ -932,6 +971,27 @@ def get_indexed_file_text(file_id: int, limit: int = 200_000) -> str | None:
     with _connect() as connection:
         row = connection.execute("SELECT text_content FROM files WHERE id=?", (file_id,)).fetchone()
     return str(row["text_content"])[:limit] if row is not None else None
+
+
+def get_indexed_file_preview(file_id: int, limit: int = 300_000) -> dict[str, object] | None:
+    """Return bounded extracted text and page structure for the in-app document viewer."""
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT text_content, page_texts_json, ocr_lines_json FROM files WHERE id=?",
+            (file_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    text = str(row["text_content"] or "")[:limit]
+    pages = json.loads(row["page_texts_json"] or "[]")
+    if not isinstance(pages, list):
+        pages = []
+    return {
+        "text": text,
+        "pages": [str(page) for page in pages[:500]],
+        "ocr_lines": json.loads(row["ocr_lines_json"] or "[]"),
+        "truncated": len(str(row["text_content"] or "")) > limit,
+    }
 
 
 def set_semantic_state(

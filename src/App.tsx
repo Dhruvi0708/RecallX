@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import {
   AlertCircle, ArrowRight, ArrowDown, ArrowUp, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Copy, CornerDownLeft,
   Eye, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderCheck, FolderOpen, HardDrive,
-  History, LockKeyhole, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, Trash2, X,
+  History, LockKeyhole, Moon, Plus, Search, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X,
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections'
@@ -52,6 +52,10 @@ function parseNaturalSearch(input: string): { query: string; filters: RecallXSea
       { pattern: /\b(?:today)\b/i, label: 'Modified today', get: () => [today, dayEnd(today)] },
       { pattern: /\byesterday\b/i, label: 'Modified yesterday', get: () => { const d = addDays(today, -1); return [d, dayEnd(d)] } },
       { pattern: /\b(?:last|past)\s+7\s+days\b|\bpast\s+week\b/i, label: 'Modified in the past week', get: () => [addDays(today, -6), dayEnd(today)] },
+      { pattern: /\b(?:last|past)\s+(\d{1,3})\s+days?\b/i, label: 'Modified in the requested date range', get: () => { const count = Number(query.match(/\b(?:last|past)\s+(\d{1,3})\s+days?\b/i)?.[1] || 1); return [addDays(today, -Math.max(0, Math.min(365, count) - 1)), dayEnd(today)] } },
+      { pattern: /\b(?:from\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+months?\s+ago\b/i, label: 'Modified in a past month', get: () => { const value = query.match(/\b(?:from\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+months?\s+ago\b/i)?.[1].toLowerCase() || '1'; const count = Math.min(24, Number(value) || ['one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(value) + 1); const start = new Date(today.getFullYear(), today.getMonth() - count, 1); return [start, new Date(start.getFullYear(), start.getMonth() + 1, 1)] } },
+      { pattern: /\blast\s+year\b/i, label: 'Modified last year', get: () => [new Date(today.getFullYear() - 1, 0, 1), new Date(today.getFullYear(), 0, 1)] },
+      { pattern: /\bthis\s+year\b/i, label: 'Modified this year', get: () => [new Date(today.getFullYear(), 0, 1), new Date(today.getFullYear() + 1, 0, 1)] },
       { pattern: /\blast\s+week\b/i, label: 'Modified last week', get: () => { const monday = addDays(today, -((today.getDay() + 6) % 7)); const start = addDays(monday, -7); return [start, monday] } },
       { pattern: /\bthis\s+week\b/i, label: 'Modified this week', get: () => { const start = addDays(today, -((today.getDay() + 6) % 7)); return [start, addDays(start, 7)] } },
       { pattern: /\blast\s+month\b/i, label: 'Modified last month', get: () => { const start = new Date(today.getFullYear(), today.getMonth() - 1, 1); return [start, new Date(today.getFullYear(), today.getMonth(), 1)] } },
@@ -183,7 +187,7 @@ function renderMatchedSnippet(snippet: string) {
   return snippet.split(/(\[\[.*?\]\])/g).map((part, index) => part.startsWith('[[') && part.endsWith(']]') ? <mark key={index}>{part.slice(2, -2)}</mark> : part)
 }
 
-function SearchResults({ results, loading, query, hasSearched, onPreview, previewingFileId, selectedFileIds, onToggleSelection, onSelectAll, onSearchWithinSelected, isLimited, onClearFileLimit }: { results: RecallXSearchResult[]; loading: boolean; query: string; hasSearched: boolean; onPreview: (result: RecallXSearchResult) => void; previewingFileId: number; selectedFileIds: number[]; onToggleSelection: (fileId: number) => void; onSelectAll: (fileIds: number[]) => void; onSearchWithinSelected: () => void; isLimited: boolean; onClearFileLimit: () => void }) {
+function SearchResults({ results, loading, query, hasSearched, onPreview, onFeedback, previewingFileId, selectedFileIds, onToggleSelection, onSelectAll, onSearchWithinSelected, isLimited, onClearFileLimit }: { results: RecallXSearchResult[]; query: string; hasSearched: boolean; loading: boolean; onPreview: (result: RecallXSearchResult) => void; onFeedback: (fileId: number, rating: -1 | 1) => void; previewingFileId: number; selectedFileIds: number[]; onToggleSelection: (fileId: number) => void; onSelectAll: (fileIds: number[]) => void; onSearchWithinSelected: () => void; isLimited: boolean; onClearFileLimit: () => void }) {
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
   if (!hasSearched) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No files match these filters</strong><span>Try another phrase or broaden your folder and file type filters.</span></div>
@@ -193,22 +197,66 @@ function SearchResults({ results, loading, query, hasSearched, onPreview, previe
     <div className="search-result-list">{results.map(result => <article className="search-result" key={result.file_id}>
       <input className="search-result-select" type="checkbox" checked={selectedFileIds.includes(result.file_id)} onChange={() => onToggleSelection(result.file_id)} aria-label={`Select ${result.name} for search`} />
       <FileTypeIcon category={result.category} />
-      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote><details className="match-explanation"><summary>Why this matched</summary><ul>{(result.match_reasons?.length ? result.match_reasons : [result.match_type === 'meaning' ? 'Related to your query by meaning' : 'Matched your search terms']).map(reason => <li key={reason}>{reason}</li>)}</ul></details></div>
-      {result.category === 'Image' && <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>}
+      <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote><details className="match-explanation"><summary>Why this matched</summary><ul>{(result.match_reasons?.length ? result.match_reasons : [result.match_type === 'meaning' ? 'Related to your query by meaning' : 'Matched your search terms']).map(reason => <li key={reason}>{reason}</li>)}</ul></details><div className="search-feedback" aria-label="Rate this result"><span>Was this useful?</span><button type="button" aria-label="Mark result helpful" aria-pressed={result.feedback_rating === 1} onClick={() => onFeedback(result.file_id, 1)}><ThumbsUp size={13} /></button><button type="button" aria-label="Mark result not helpful" aria-pressed={result.feedback_rating === -1} onClick={() => onFeedback(result.file_id, -1)}><ThumbsDown size={13} /></button></div></div>
+      <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
   </section>
 }
 
 function ScreenshotPreview({ result, imageUrl, query, onClose, similarResults, similarLoading, similarSearched, similarError, onFindSimilar, onOpenSimilar }: { result: RecallXSearchResult; imageUrl: string; query: string; onClose: () => void; similarResults: RecallXSearchResult[]; similarLoading: boolean; similarSearched: boolean; similarError: string; onFindSimilar: () => void; onOpenSimilar: (result: RecallXSearchResult) => void }) {
+  const [zoom, setZoom] = useState(1)
   const words = query.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) || []
   const confidentLines = result.ocr_lines.filter(line => line.confidence >= 0.5 && (!words.length || words.some(word => line.text.toLocaleLowerCase().includes(word))))
   return <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
     <section className="preview-dialog" role="dialog" aria-modal="true" aria-labelledby="preview-title">
       <header className="preview-header"><div><p className="section-kicker">SCREENSHOT MEMORY</p><h2 id="preview-title">{result.name}</h2><p>{result.folder_name} · {result.relative_path}</p></div><button onClick={onClose} aria-label="Close image preview"><X size={19} /></button></header>
-      <div className="preview-stage"><div className="preview-image-wrap"><img src={imageUrl} alt={`Preview of ${result.name}`} />{confidentLines.map((line, index) => <span key={`${line.text}-${index}`} className="ocr-highlight-box" style={{ left: `${line.box[0] * 100}%`, top: `${line.box[1] * 100}%`, width: `${line.box[2] * 100}%`, height: `${line.box[3] * 100}%` }} title={`${line.text} · ${Math.round(line.confidence * 100)}% confidence`} />)}</div></div>
+      <div className="preview-stage"><div className="media-preview-toolbar"><button onClick={() => setZoom(value => Math.max(.5, value - .25))} aria-label="Zoom out">−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(value => Math.min(3, value + .25))} aria-label="Zoom in">+</button></div><div className="preview-image-wrap" style={{ transform: `scale(${zoom})`, transformOrigin: 'center' }}><img src={imageUrl} alt={`Preview of ${result.name}`} />{confidentLines.map((line, index) => <span key={`${line.text}-${index}`} className="ocr-highlight-box" style={{ left: `${line.box[0] * 100}%`, top: `${line.box[1] * 100}%`, width: `${line.box[2] * 100}%`, height: `${line.box[3] * 100}%` }} title={`${line.text} · ${Math.round(line.confidence * 100)}% confidence`} />)}</div></div>
+      {result.ocr_lines.length > 0 && <section className="ocr-preview-transcript" aria-label="Recognized text"><strong>Recognized text</strong><small>Select any text below and copy it.</small><div>{result.ocr_lines.map((line, index) => <span key={`${index}-${line.text}`}>{line.text} </span>)}</div></section>}
       <section className="visual-similar-panel"><div className="visual-similar-heading"><div><p className="section-kicker">VISUAL MEMORY</p><h3>Images that look like this</h3></div><button className="collection-open" onClick={onFindSimilar} disabled={similarLoading}><FileImage size={14} />{similarLoading ? 'Comparing…' : similarSearched ? 'Search again' : 'Find similar'}</button></div>{similarError && <p className="visual-search-error">{similarError}</p>}{similarResults.length > 0 ? <div className="visual-match-list">{similarResults.map(match => <button className="visual-match-card" key={match.file_id} onClick={() => onOpenSimilar(match)}><FileImage size={16} /><span><strong>{match.name}</strong><small>{match.folder_name} · {match.relative_path}</small></span><b>{Math.round((match.score || 0) * 100)}% similar</b></button>)}</div> : similarSearched && !similarLoading && !similarError ? <p className="visual-search-empty">No close matches. Re-scan image folders to add them to visual search.</p> : <p className="visual-search-hint">RecallX compares broad image layout and contrast locally. Your images stay on this device.</p>}</section>
       <footer className="preview-footer"><span><strong>{result.ocr_lines.length}</strong> recognized text {result.ocr_lines.length === 1 ? 'line' : 'lines'}{confidentLines.length > 0 && words.length > 0 ? ' · matching regions highlighted' : ''}</span><span>{result.ocr_lines.length ? `${Math.round(result.ocr_lines.reduce((sum, line) => sum + line.confidence, 0) / result.ocr_lines.length * 100)}% average confidence` : 'No text found in this image'}</span></footer>
+    </section>
+  </div>
+}
+
+function UniversalPreview({ result, preview, query, onClose, onCopy }: { result: RecallXSearchResult; preview: RecallXFilePreview; query: string; onClose: () => void; onCopy: () => void }) {
+  const pages = preview.pages?.length ? preview.pages : []
+  const sourcePage = result.source_references?.map(value => value.match(/Page (\d+)/i)?.[1]).find(Boolean)
+  const [page, setPage] = useState(Math.max(0, Math.min(pages.length - 1, Number(sourcePage || 1) - 1)))
+  const [zoom, setZoom] = useState(1)
+  const text = pages.length ? pages[page] || '' : preview.text || ''
+  const queryTerms = (query.match(/[\p{L}\p{N}]{3,}/gu) || []).slice(0, 8)
+  const lines = text.split('\n')
+  const isCode = result.category === 'Code' || ['PY', 'JS', 'TS', 'JSX', 'TSX', 'JSON', 'XML', 'HTML', 'CSS', 'C', 'CPP', 'JAVA'].includes(result.extension)
+  const markdown = result.extension === 'MD'
+  const title = preview.kind === 'document' ? 'DOCUMENT PREVIEW' : preview.kind === 'image' ? 'IMAGE PREVIEW' : preview.kind === 'video' ? 'VIDEO PREVIEW' : 'AUDIO PREVIEW'
+  const highlighted = (value: string) => {
+    if (!queryTerms.length) return value
+    const pattern = new RegExp(`(${queryTerms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig')
+    return value.split(pattern).map((part, index) => queryTerms.some(term => part.toLocaleLowerCase() === term.toLocaleLowerCase()) ? <mark key={index}>{part}</mark> : part)
+  }
+  const renderText = () => {
+    if (isCode) return <pre className="universal-code">{lines.map((line, index) => <span className="code-line" key={index}><i>{index + 1}</i><code>{highlighted(line)}</code></span>)}</pre>
+    if (markdown) return <div className="universal-markdown">{lines.map((line, index) => {
+      const heading = line.match(/^(#{1,4})\s+(.+)$/)
+      if (heading) { const Tag = `h${heading[1].length + 1}` as 'h2' | 'h3' | 'h4' | 'h5'; return <Tag key={index}>{highlighted(heading[2])}</Tag> }
+      if (/^\s*[-*+]\s+/.test(line)) return <p className="markdown-list-item" key={index}>• {highlighted(line.replace(/^\s*[-*+]\s+/, ''))}</p>
+      if (!line.trim()) return <div className="markdown-space" key={index} />
+      return <p key={index}>{highlighted(line)}</p>
+    })}</div>
+    return <pre className="universal-text">{lines.map((line, index) => <span className="document-line" key={index}>{highlighted(line)}{'\n'}</span>)}</pre>
+  }
+  return <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <section className="preview-dialog universal-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="universal-preview-title">
+      <header className="preview-header"><div><p className="section-kicker">{title}</p><h2 id="universal-preview-title">{result.name}</h2><p>{result.folder_name} · {result.relative_path}</p></div><button onClick={onClose} aria-label="Close preview"><X size={19} /></button></header>
+      {preview.kind === 'image' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><div className="media-preview-toolbar"><button onClick={() => setZoom(value => Math.max(.5, value - .25))} aria-label="Zoom out">−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(value => Math.min(3, value + .25))} aria-label="Zoom in">+</button></div><img className="universal-image" src={preview.dataUrl} alt={`Preview of ${result.name}`} style={{ transform: `scale(${zoom})` }} /></div>
+        : preview.kind === 'video' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><video className="universal-video" src={preview.dataUrl} controls playsInline /></div>
+        : preview.kind === 'audio' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><div className="audio-preview-card"><div className="audio-preview-icon"><FileText size={24} /></div><strong>{result.name}</strong><audio src={preview.dataUrl} controls /></div></div>
+        : <>
+          {pages.length > 1 && <nav className="preview-page-nav" aria-label="PDF page navigation"><button onClick={() => setPage(value => Math.max(0, value - 1))} disabled={page === 0}>Previous page</button><span>Page {page + 1} of {pages.length}</span><button onClick={() => setPage(value => Math.min(pages.length - 1, value + 1))} disabled={page === pages.length - 1}>Next page</button></nav>}
+          <div className="preview-stage universal-text-stage" key={page}>{text ? renderText() : <div className="search-empty"><FileText size={22} /><strong>Preview text isn’t available</strong><span>RecallX couldn’t extract readable text from this file. You can still open the original file.</span></div>}</div>
+        </>}
+      <footer className="preview-footer universal-preview-footer"><span>{preview.truncated ? 'Preview shortened for performance.' : pages.length ? `${pages.length} PDF pages · matching terms highlighted` : `${result.extension} · matching terms highlighted`}</span><button className="collection-open" onClick={onCopy}><Copy size={14} /> Copy extracted text</button></footer>
     </section>
   </div>
 }
@@ -232,6 +280,7 @@ function QuickRecallOverlay() {
   const [recentFiles, setRecentFiles] = useState<RecallXSearchResult[]>(() => {
     try { const value: unknown = JSON.parse(localStorage.getItem('recallx-quick-files') || '[]'); return Array.isArray(value) ? value.slice(0, 6) as RecallXSearchResult[] : [] } catch { return [] }
   })
+  const [quickPreview, setQuickPreview] = useState<{ result: RecallXSearchResult; preview: RecallXFilePreview } | null>(null)
 
   useEffect(() => {
     document.documentElement.dataset.theme = localStorage.getItem('recallx-theme') === 'dark' ? 'dark' : 'light'
@@ -300,9 +349,15 @@ function QuickRecallOverlay() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not copy that content.') }
   }
 
+  async function previewFile(file: RecallXSearchResult) {
+    if (!window.recallx) return
+    try { setQuickPreview({ result: file, preview: await window.recallx.getFilePreview(file.file_id) }) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file preview could not be opened.') }
+  }
+
   function handleKeyDown(event: KeyboardEvent<HTMLElement>) {
     const list = query.trim() ? results : recentFiles
-    if (event.key === 'Escape') { event.preventDefault(); window.close(); return }
+    if (event.key === 'Escape') { event.preventDefault(); if (quickPreview) setQuickPreview(null); else window.close(); return }
     if (event.key === 'ArrowDown' && list.length) { event.preventDefault(); setSelected(index => (index + 1) % list.length); return }
     if (event.key === 'ArrowUp' && list.length) { event.preventDefault(); setSelected(index => (index - 1 + list.length) % list.length); return }
     const current = list[selected]
@@ -323,12 +378,13 @@ function QuickRecallOverlay() {
         <div className="quick-section-label">{query.trim() ? `${results.length} ${results.length === 1 ? 'MATCH' : 'MATCHES'}` : 'RECENTLY OPENED'}</div>
         {visibleFiles.map((file, index) => <article className={`quick-result ${selected === index ? 'active' : ''}`} key={`${file.file_id}-${index}`} onMouseEnter={() => setSelected(index)}>
           <button className="quick-result-open" onClick={() => void openFile(file)}><FileTypeIcon category={file.category} /><span className="quick-result-copy"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small><span className="quick-snippet">{file.snippet}</span></span><span className="quick-result-date">{formatDate(file.modified_at)}</span></button>
-          <div className="quick-result-actions"><button title="Show in folder · Ctrl+Shift+Enter" aria-label={`Show ${file.name} in folder`} onMouseDown={event => event.preventDefault()} onClick={() => void revealFile(file)}><FolderOpen size={15} /></button><button title="Copy file path · Ctrl+Shift+C" aria-label={`Copy path for ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'path')}><Copy size={14} /></button><button title="Copy extracted text · Ctrl+Alt+C" aria-label={`Copy text from ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'text')}><FileText size={14} /></button></div>
+          <div className="quick-result-actions"><button title="Quick preview" aria-label={`Preview ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void previewFile(file)}><Eye size={14} /></button><button title="Show in folder · Ctrl+Shift+Enter" aria-label={`Show ${file.name} in folder`} onMouseDown={event => event.preventDefault()} onClick={() => void revealFile(file)}><FolderOpen size={15} /></button><button title="Copy file path · Ctrl+Shift+C" aria-label={`Copy path for ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'path')}><Copy size={14} /></button><button title="Copy extracted text · Ctrl+Alt+C" aria-label={`Copy text from ${file.name}`} onMouseDown={event => event.preventDefault()} onClick={() => void copyAction(file, 'text')}><FileText size={14} /></button></div>
         </article>)}
       </> : query.trim() ? <div className="quick-empty"><Search size={22} /><strong>No matches found</strong><span>Try fewer words or a different detail you remember.</span></div> : <div className="quick-empty"><History size={22} /><strong>Your recent files appear here</strong><span>Search your library, then open a result to add it to Quick Recall.</span></div>}
     </section>
     {!query.trim() && recentSearches.length > 0 && <section className="quick-recent-searches"><span>RECENT SEARCHES</span><div>{recentSearches.slice(0, 5).map(term => <button key={term} onClick={() => { setQuery(term); inputRef.current?.focus() }}><History size={13} />{term}</button>)}</div></section>}
     <footer className="quick-footer"><span><ArrowUp size={13} /><ArrowDown size={13} /> Navigate</span><span><CornerDownLeft size={13} /> Open</span><span><FolderOpen size={13} /> Reveal</span><span><Copy size={13} /> Copy</span><span className="quick-footer-notice">{notice || 'Your files stay on this device'}</span></footer>
+    {quickPreview && <UniversalPreview result={quickPreview.result} preview={quickPreview.preview} query={query} onClose={() => setQuickPreview(null)} onCopy={() => void copyAction(quickPreview.result, 'text')} />}
   </main>
 }
 
@@ -341,6 +397,7 @@ function MainApp() {
   const [page, setPage] = useState<Page>('home')
   const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') === 'dark')
   const [serviceOnline, setServiceOnline] = useState(false)
+  const [indexingStatus, setIndexingStatus] = useState<RecallXIndexingStatus | null>(null)
   const [folders, setFolders] = useState<FolderItem[]>([])
   const [activeFolderId, setActiveFolderId] = useState('')
   const [scanId, setScanId] = useState('')
@@ -366,6 +423,7 @@ function MainApp() {
   const [answer, setAnswer] = useState<RecallXAnswer | null>(null)
   const [answerLoading, setAnswerLoading] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
+  const [filePreview, setFilePreview] = useState<{ result: RecallXSearchResult; preview: RecallXFilePreview } | null>(null)
   const [similarResults, setSimilarResults] = useState<RecallXSearchResult[]>([])
   const [similarLoading, setSimilarLoading] = useState(false)
   const [similarSearched, setSimilarSearched] = useState(false)
@@ -422,6 +480,15 @@ function MainApp() {
     }, 160)
     return () => { alive = false; window.clearTimeout(timer) }
   }, [searchQuery, showSearchSuggestions])
+
+  useEffect(() => {
+    if (page !== 'folders' || !window.recallx) return
+    let active = true
+    const refresh = () => { void window.recallx!.getIndexingStatus().then(status => { if (active) setIndexingStatus(status) }).catch(() => {}) }
+    refresh()
+    const timer = window.setInterval(refresh, 4000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [page])
 
   useEffect(() => {
     if (!scanId || !window.recallx) return
@@ -709,18 +776,30 @@ function MainApp() {
     finally { setSemanticBusy(false) }
   }
 
-  async function openImagePreview(result: RecallXSearchResult) {
+  async function openFilePreview(result: RecallXSearchResult) {
     if (!window.recallx) return
     setPreviewingFileId(result.file_id)
     try {
-      const url = await window.recallx.getFilePreview(result.file_id)
+      const preview = await window.recallx.getFilePreview(result.file_id)
+      if (preview.kind !== 'image') {
+        setFilePreview({ result, preview })
+        return
+      }
       setSimilarResults([])
       setSimilarSearched(false)
       setSimilarError('')
-      setImagePreview({ result, url })
+      setImagePreview({ result, url: preview.dataUrl || '' })
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The image preview could not be opened.') }
     finally { setPreviewingFileId(0) }
+  }
+
+  async function rateSearchResult(fileId: number, rating: -1 | 1) {
+    if (!window.recallx || !searchSubmittedQuery.trim()) return
+    try {
+      await window.recallx.setSearchFeedback(searchSubmittedQuery, fileId, rating)
+      setSearchResults(current => current.map(result => result.file_id === fileId ? { ...result, feedback_rating: rating } : result))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Your search feedback could not be saved.') }
   }
 
   async function findSimilarImages() {
@@ -812,12 +891,12 @@ function MainApp() {
           {searchSubmittedQuery && !searchFilters.fileIds?.length && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
           <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openImagePreview(result)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} />
+          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} />
         </> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          {timelineLoading && !timelineFiles.length ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Loading your timeline…</strong></div> : timelineGroups.length ? <><section className="timeline-groups">{timelineGroups.map(([date, files]) => <div className="timeline-day" key={date}><div className="timeline-date"><span className="timeline-date-dot" /><h2>{date}</h2><span>{files.length} {files.length === 1 ? 'file' : 'files'}</span></div><div className="timeline-file-list">{files.map(file => <article className="timeline-file" key={file.file_id}><FileTypeIcon category={file.category} /><div className="timeline-file-copy"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></div><span className="timeline-file-meta">{file.extension} · {formatBytes(file.size_bytes)}</span><span className="file-date">{new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(new Date(file.modified_at))}</span>{file.category === 'Image' && <button className="preview-button" onClick={() => void openImagePreview(file)} disabled={previewingFileId === file.file_id}><Eye size={15} /><span>Preview</span></button>}</article>)}</div></div>)}</section>{timelineHasMore && <button className="timeline-load-more" onClick={() => void loadTimeline(timelineFilters, true)} disabled={timelineLoading}>{timelineLoading ? 'Loading…' : 'Load older files'}<ArrowRight size={14} /></button>}</> : <section className="search-empty"><Clock3 size={22} /><strong>No files in this time range</strong><span>Try a wider date range or add and scan another folder.</span></section>}
+          {timelineLoading && !timelineFiles.length ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Loading your timeline…</strong></div> : timelineGroups.length ? <><section className="timeline-groups">{timelineGroups.map(([date, files]) => <div className="timeline-day" key={date}><div className="timeline-date"><span className="timeline-date-dot" /><h2>{date}</h2><span>{files.length} {files.length === 1 ? 'file' : 'files'}</span></div><div className="timeline-file-list">{files.map(file => <article className="timeline-file" key={file.file_id}><FileTypeIcon category={file.category} /><div className="timeline-file-copy"><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></div><span className="timeline-file-meta">{file.extension} · {formatBytes(file.size_bytes)}</span><span className="file-date">{new Intl.DateTimeFormat(undefined, { timeStyle: 'short' }).format(new Date(file.modified_at))}</span><button className="preview-button" onClick={() => void openFilePreview(file)} disabled={previewingFileId === file.file_id}><Eye size={15} /><span>Preview</span></button></article>)}</div></div>)}</section>{timelineHasMore && <button className="timeline-load-more" onClick={() => void loadTimeline(timelineFilters, true)} disabled={timelineLoading}>{timelineLoading ? 'Loading…' : 'Load older files'}<ArrowRight size={14} /></button>}</> : <section className="search-empty"><Clock3 size={22} /><strong>No files in this time range</strong><span>Try a wider date range or add and scan another folder.</span></section>}
         </> : page === 'collections' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR SEARCH SHORTCUTS</p><h1>Smart collections</h1><p className="intro-copy">Keep useful searches close. Collections remember your phrase and filters; they update as your library grows.</p></div><span className="phase-chip"><span /> STORED LOCALLY</span></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
@@ -825,6 +904,7 @@ function MainApp() {
         </> : <>
           <section className="intro-block folder-intro"><div><p className="page-eyebrow">YOUR PERSONAL LIBRARY</p><h1>{selectedFolder?.name || 'My folders'}</h1><p className="intro-copy">Review the folders you’ve chosen and the file details RecallX found.</p></div><button className="primary-button compact" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={17} /> Add a folder</button></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
+          {indexingStatus && <section className="index-health-panel" aria-label="Index health"><div className="index-health-heading"><span className="index-health-dot" /><div><strong>{indexingStatus.active_folders ? 'Automatic indexing is watching your folders' : folders.length ? 'Automatic indexing is waiting for folder access' : 'Automatic indexing is ready when you add a folder'}</strong><small>RecallX checks for file changes in the background on this device.</small></div></div><div className="index-health-stats"><span><b>{indexingStatus.active_folders}</b> watched</span><span><b>{indexingStatus.queued_events}</b> queued</span><span><b>{indexingStatus.failed_events}</b> need attention</span></div></section>}
           {!folders.length ? <section className="empty-library"><div className="empty-library-icon"><Folder size={28} /></div><h2>Your library is ready when you are</h2><p>Choose a folder to see its file names, types, sizes, and dates here.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} /> Choose your first folder<ArrowRight size={16} /></button></section> : <>
             <section className="folder-list-section"><div className="section-heading"><div><p className="section-kicker">FOLDERS YOU CHOSE</p><h2>Your folders</h2></div><span className="file-count-pill">{folders.length} {folders.length === 1 ? 'folder' : 'folders'}</span></div><div className="folder-list">{folders.map(folder => <button className={`folder-row ${folder.folderId === activeFolderId ? 'selected' : ''}`} key={folder.folderId} disabled={scanRunning && folder.folderId !== activeFolderId} onClick={() => void openFolder(folder)}><span className="folder-row-icon"><Folder size={19} /></span><span className="folder-row-copy"><strong>{folder.name}</strong><small>{folder.scan ? `${folder.scan.supported_count.toLocaleString()} supported files` : 'Ready to scan'}</small></span><span className={`folder-row-status ${folder.watching ? 'folder-watching' : ''}`}>{folder.watching ? <><Check size={15} /> Watching</> : folder.scan?.status === 'scanning' ? 'Scanning…' : 'View details'}</span><ChevronRight size={17} /></button>)}</div></section>
             {scan && <ScanCard scan={scan} onCancel={() => void stopScan()} />}
@@ -835,7 +915,8 @@ function MainApp() {
         <footer className="page-footer"><span>RecallX keeps your digital memory close and private.</span><span>Local-first · Open source</span></footer>
       </div>
     </main>
-    {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} similarResults={similarResults} similarLoading={similarLoading} similarSearched={similarSearched} similarError={similarError} onFindSimilar={() => void findSimilarImages()} onOpenSimilar={result => void openImagePreview(result)} />}
+    {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} similarResults={similarResults} similarLoading={similarLoading} similarSearched={similarSearched} similarError={similarError} onFindSimilar={() => void findSimilarImages()} onOpenSimilar={result => void openFilePreview(result)} />}
+    {filePreview && <UniversalPreview result={filePreview.result} preview={filePreview.preview} query={searchSubmittedQuery} onClose={() => setFilePreview(null)} onCopy={() => void window.recallx?.copyFileText(filePreview.result.file_id)} />}
   </div>
 }
 
