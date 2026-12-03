@@ -45,6 +45,8 @@ interface RecallXSearchResult extends RecallXScanFile {
   score?: number
   match_type?: 'keyword' | 'meaning' | 'both' | 'visual'
   visual_distance?: number
+  fuzzy_match?: boolean
+  query_suggestion?: string | null
 }
 
 interface RecallXSearchFilters {

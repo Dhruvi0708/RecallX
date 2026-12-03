@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import threading
 import uuid
+from difflib import SequenceMatcher
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -518,6 +519,44 @@ def _fts_expression(query: str) -> str:
     return expression
 
 
+def _fuzzy_fts_expression(connection: sqlite3.Connection, query: str) -> tuple[str, str] | None:
+    """Suggest close indexed words for a plain query after exact search misses."""
+    if '"' in query or re.search(r"\b(?:AND|OR|NOT)\b|[()]", query, re.IGNORECASE):
+        return None
+    terms = _WORD.findall(query)
+    if not terms or any(term.upper() in {"AND", "OR", "NOT"} for term in terms):
+        return None
+    connection.execute("CREATE VIRTUAL TABLE IF NOT EXISTS files_fts_vocab USING fts5vocab(files_fts, 'row')")
+    alternatives: list[str] = []
+    suggestions: list[str] = []
+    for term in terms:
+        if len(term) < 4:
+            alternatives.append(f'"{term}"*')
+            suggestions.append(term)
+            continue
+        candidates = connection.execute(
+            "SELECT term FROM files_fts_vocab WHERE length(term) BETWEEN ? AND ? "
+            "AND (substr(term, 1, 1)=? OR instr(term, ?) > 0) ORDER BY term LIMIT 4000",
+            (max(2, len(term) - 1), len(term) + 1, term[0].casefold(), term[1:3].casefold()),
+        ).fetchall()
+        ranked = sorted(
+            ((SequenceMatcher(None, term.casefold(), str(row["term"]).casefold()).ratio(), str(row["term"])) for row in candidates),
+            reverse=True,
+        )
+        close = [candidate for score, candidate in ranked if score >= 0.78 and candidate.casefold() != term.casefold()][:3]
+        if close:
+            best = ranked[0][1] if ranked and ranked[0][0] >= 0.78 else term
+            suggestions.append(best)
+            choices = [term, *close]
+            alternatives.append("(" + " OR ".join(f'"{choice}"*' for choice in choices) + ")")
+        else:
+            suggestions.append(term)
+            alternatives.append(f'"{term}"*')
+    if not any(suggestion.casefold() != term.casefold() for term, suggestion in zip(terms, suggestions)):
+        return None
+    return " AND ".join(alternatives), " ".join(suggestions)
+
+
 def search_files(query: str, folder_id: str | None = None, limit: int = 100, category: str | None = None, sort: str = "relevance") -> list[dict[str, object]]:
     expression = _fts_expression(query)
     if not expression:
@@ -540,15 +579,24 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
     if order_clause is None:
         raise ValueError("Unsupported sort order")
     params.append(max(1, min(limit, 100)))
+    fuzzy = False
+    suggestion = ""
     with _connect() as connection:
-        rows = connection.execute(
+        select = (
             "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
             "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, "
             "snippet(files_fts, 2, '[[', ']]', ' … ', 18) AS snippet, bm25(files_fts, 4.0, 2.0, 1.0) AS rank "
             "FROM files_fts JOIN files f ON f.id=files_fts.rowid JOIN folders ON folders.id=f.folder_id "
-            f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?",
-            params,
-        ).fetchall()
+            f"WHERE files_fts MATCH ? {folder_clause} ORDER BY {order_clause} LIMIT ?"
+        )
+        rows = connection.execute(select, params).fetchall()
+        if not rows:
+            fuzzy_query = _fuzzy_fts_expression(connection, query)
+            if fuzzy_query:
+                fuzzy_expression, suggestion = fuzzy_query
+                fuzzy_params = [fuzzy_expression, *params[1:]]
+                rows = connection.execute(select, fuzzy_params).fetchall()
+                fuzzy = bool(rows)
     return [
         {
             "file_id": row["id"], "folder_id": row["folder_id"], "folder_name": row["folder_name"],
@@ -556,6 +604,8 @@ def search_files(query: str, folder_id: str | None = None, limit: int = 100, cat
             "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
             "snippet": row["snippet"] or row["relative_path"],
             "ocr_lines": json.loads(row["ocr_lines_json"]),
+            "fuzzy_match": fuzzy,
+            "query_suggestion": suggestion if fuzzy else None,
         }
         for row in rows
     ]
