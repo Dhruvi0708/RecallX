@@ -222,6 +222,21 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ) WITHOUT ROWID;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (10, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 11:
+            connection.executescript("""
+                ALTER TABLE files ADD COLUMN content_hash TEXT;
+                ALTER TABLE scan_staging ADD COLUMN content_hash TEXT;
+                CREATE INDEX files_content_hash ON files(content_hash) WHERE content_hash IS NOT NULL;
+                CREATE TABLE activity_events (
+                    id INTEGER PRIMARY KEY,
+                    folder_id TEXT NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                    relative_path TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    observed_at TEXT NOT NULL
+                );
+                CREATE INDEX activity_events_observed ON activity_events(observed_at DESC);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (11, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -284,14 +299,15 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
             json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")),
             item.get("image_hash"),
             json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
+            item.get("content_hash"),
         )
         for item in files
     ]
     with _connect() as connection:
         connection.executemany(
             "INSERT OR REPLACE INTO scan_staging "
-            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, page_texts_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, page_texts_json, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             rows,
         )
 
@@ -302,8 +318,8 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
         connection.execute("BEGIN IMMEDIATE")
         connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json) "
-            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash, page_texts_json "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json, content_hash) "
+            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash, page_texts_json, content_hash "
             "FROM scan_staging WHERE scan_id=?",
             (now, scan_id),
         )
@@ -403,17 +419,18 @@ def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
             (folder_id, str(item["relative_path"])),
         )
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(folder_id, relative_path) DO UPDATE SET name=excluded.name, extension=excluded.extension, "
             "category=excluded.category, size_bytes=excluded.size_bytes, modified_at=excluded.modified_at, "
-            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, page_texts_json=excluded.page_texts_json",
+            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, page_texts_json=excluded.page_texts_json, content_hash=excluded.content_hash",
             (
                 folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
                 str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]),
                 str(item.get("text_content", "")), now,
                 json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"),
                 json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
+                item.get("content_hash"),
             ),
         )
         connection.execute(
@@ -873,6 +890,65 @@ def timeline_files(period: str = "all", folder_id: str | None = None, category: 
         "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
         "snippet": row["relative_path"], "ocr_lines": json.loads(row["ocr_lines_json"]),
     } for row in rows]
+
+
+def explore_files(limit: int = 800) -> list[dict[str, object]]:
+    """Load bounded local metadata for screenshot intelligence, project grouping, and graph views."""
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, f.folder_id, d.name AS folder_name, f.name, f.relative_path, f.extension, f.category, "
+            "f.size_bytes, f.modified_at, f.text_content, f.ocr_lines_json, f.image_hash, f.content_hash "
+            "FROM files f JOIN folders d ON d.id=f.folder_id ORDER BY f.modified_at DESC LIMIT ?",
+            (max(1, min(limit, 2000)),),
+        ).fetchall()
+    return [{
+        "file_id": int(row["id"]), "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
+        "name": str(row["name"]), "relative_path": str(row["relative_path"]), "extension": str(row["extension"]),
+        "category": str(row["category"]), "size_bytes": int(row["size_bytes"]), "modified_at": str(row["modified_at"]),
+        "text": str(row["text_content"] or "")[:8000], "ocr_lines": json.loads(row["ocr_lines_json"] or "[]"),
+        "image_hash": row["image_hash"], "content_hash": row["content_hash"],
+    } for row in rows]
+
+
+def record_activity_event(folder_id: str, relative_path: str, event_type: str) -> None:
+    if event_type not in {"created", "modified", "deleted"}:
+        return
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at) VALUES (?, ?, ?, ?)",
+            (folder_id, relative_path.replace("\\", "/"), event_type, _utc_now()),
+        )
+        connection.execute(
+            "DELETE FROM activity_events WHERE id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)"
+        )
+
+
+def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT e.id, e.folder_id, d.name AS folder_name, e.relative_path, e.event_type, e.observed_at "
+            "FROM activity_events e JOIN folders d ON d.id=e.folder_id ORDER BY e.observed_at DESC LIMIT ?",
+            (max(1, min(limit, 1000)),),
+        ).fetchall()
+    return [{"id": int(row["id"]), "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
+             "relative_path": str(row["relative_path"]), "event_type": str(row["event_type"]),
+             "observed_at": str(row["observed_at"])} for row in rows]
+
+
+def exact_duplicate_groups() -> list[dict[str, object]]:
+    with _connect() as connection:
+        hashes = connection.execute(
+            "SELECT content_hash, COUNT(*) AS copies FROM files WHERE content_hash IS NOT NULL GROUP BY content_hash HAVING COUNT(*)>1 ORDER BY copies DESC LIMIT 100"
+        ).fetchall()
+        result = []
+        for item in hashes:
+            rows = connection.execute(
+                "SELECT f.id AS file_id, f.folder_id, d.name AS folder_name, f.name, f.relative_path, f.extension, "
+                "f.category, f.size_bytes, f.modified_at FROM files f JOIN folders d ON d.id=f.folder_id WHERE f.content_hash=? "
+                "ORDER BY f.modified_at DESC LIMIT 20", (item["content_hash"],),
+            ).fetchall()
+            result.append({"content_hash": str(item["content_hash"]), "copies": int(item["copies"]), "files": [dict(row) for row in rows]})
+    return result
 
 
 def list_smart_collections() -> list[dict[str, object]]:

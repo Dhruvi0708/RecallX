@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('recallx', {
   getPreferences: () => ipcRenderer.invoke('recallx:get-preferences'),
   savePreferences: preferences => ipcRenderer.invoke('recallx:save-preferences', preferences),
   getTimeline: filters => ipcRenderer.invoke('recallx:get-timeline', filters),
+  discover: section => ipcRenderer.invoke('recallx:discover', section),
   listCollections: () => ipcRenderer.invoke('recallx:list-collections'),
   createCollection: collection => ipcRenderer.invoke('recallx:create-collection', collection),
   deleteCollection: collectionId => ipcRenderer.invoke('recallx:delete-collection', collectionId),

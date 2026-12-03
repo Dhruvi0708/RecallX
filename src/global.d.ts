@@ -137,6 +137,60 @@ interface RecallXTimelineFilters {
   offset?: number
 }
 
+interface RecallXExploreFile {
+  file_id: number
+  folder_id?: string
+  folder_name: string
+  name: string
+  relative_path: string
+  extension: string
+  category: string
+  size_bytes?: number
+  modified_at: string
+  kind?: string
+  topics?: string[]
+}
+
+interface RecallXGraphData {
+  nodes: Array<RecallXExploreFile & { topics: string[] }>
+  edges: Array<{ source: number; target: number; strength: number; reasons: string[] }>
+  generated_at: string
+}
+
+interface RecallXProject {
+  id: string
+  name: string
+  folder_name: string
+  summary: string
+  file_count: number
+  updated_at: string
+  topics: string[]
+  files: RecallXExploreFile[]
+}
+
+interface RecallXActivityEvent {
+  id: number
+  folder_id: string
+  folder_name: string
+  relative_path: string
+  event_type: 'created' | 'modified' | 'deleted'
+  observed_at: string
+}
+
+interface RecallXActivityData {
+  events: RecallXActivityEvent[]
+  sessions: Array<{ started_at: string; ended_at: string; event_count: number; files: string[]; folder_name: string }>
+  retention_limit: number
+}
+
+interface RecallXVersionData {
+  exact_duplicates: Array<{ content_hash: string; copies: number; files: RecallXExploreFile[] }>
+  near_duplicates: Array<{ similarity: number; files: RecallXExploreFile[] }>
+  checked_text_files: number
+}
+
+type RecallXDiscoverPayload = { items: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories: Record<string, number>; visual_similarity: string } | RecallXGraphData | RecallXProject[] | RecallXActivityData | RecallXVersionData
+
 interface RecallXIndexingStatus {
   active_folders: number
   queued_events: number
@@ -159,6 +213,7 @@ interface RecallXDesktopBridge {
   getPreferences: () => Promise<RecallXPreferences>
   savePreferences: (preferences: RecallXPreferences) => Promise<RecallXPreferences>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
+  discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions'): Promise<RecallXDiscoverPayload>
   listCollections: () => Promise<RecallXSmartCollection[]>
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>

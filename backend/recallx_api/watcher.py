@@ -15,7 +15,7 @@ from watchdog.observers import Observer
 from recallx_api.scanner import index_file, is_excluded, resolve_folder, SKIPPED_DIRECTORIES, SUPPORTED_TYPES
 from recallx_api.storage import (
     complete_indexing_event, enqueue_indexing_event, fail_indexing_event, indexing_queue_status,
-    indexed_file_metadata, list_watched_folders, pending_indexing_events, remove_watched_path, upsert_watched_file,
+    indexed_file_metadata, list_watched_folders, pending_indexing_events, record_activity_event, remove_watched_path, upsert_watched_file,
 )
 
 
@@ -177,11 +177,15 @@ class FolderWatcher:
         root = Path(root_text)
         target = root / relative
         if kind == "delete":
+            existed = any(path.replace("\\", "/").casefold() == relative.casefold() for path in indexed_file_metadata(folder_id))
             remove_watched_path(folder_id, relative, recursive=is_directory)
+            if existed:
+                record_activity_event(folder_id, relative, "deleted")
             return
         if is_directory and kind == "sync_tree":
             if not target.is_dir():
                 return
+            known_paths = {path.replace("\\", "/").casefold() for path in indexed_file_metadata(folder_id)}
             for current, directory_names, file_names in os.walk(target):
                 directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(current) / name)]
                 for name in file_names:
@@ -191,10 +195,14 @@ class FolderWatcher:
                     item = index_file(root, target_file)
                     if item:
                         upsert_watched_file(folder_id, item)
+                        relative_file = str(item["relative_path"]).replace("\\", "/").casefold()
+                        record_activity_event(folder_id, relative_file, "modified" if relative_file in known_paths else "created")
             return
+        existed = any(path.replace("\\", "/").casefold() == relative.casefold() for path in indexed_file_metadata(folder_id))
         item = index_file(root, target)
         if item:
             upsert_watched_file(folder_id, item)
+            record_activity_event(folder_id, relative, "modified" if existed else "created")
         else:
             remove_watched_path(folder_id, relative)
 

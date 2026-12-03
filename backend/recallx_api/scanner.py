@@ -6,6 +6,7 @@ import os
 import threading
 import fnmatch
 import functools
+import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -66,6 +67,20 @@ def is_excluded(root: Path, path: Path) -> bool:
         fnmatch.fnmatchcase(candidate, pattern) or ("/" not in pattern and fnmatch.fnmatchcase(Path(candidate).name, pattern))
         for pattern in patterns for candidate in candidates
     )
+
+
+def _content_hash(path: Path, size: int) -> str | None:
+    """Hash ordinary sized files so exact duplicates can be found without rereading large archives/media."""
+    if size > 64 * 1024 * 1024:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
 
 
 def resolve_folder(folder_path: str) -> Path:
@@ -131,6 +146,7 @@ def scan_folder(
                         "category": category,
                         "size_bytes": details.st_size,
                         "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
+                        "content_hash": _content_hash(Path(entry.path), details.st_size),
                     }
                     try:
                         text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
@@ -148,7 +164,7 @@ def scan_folder(
                     if extraction_error:
                         errors_count += 1
                     batch.append(metadata)
-                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts"}})
+                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts", "content_hash"}})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
                     if len(batch) >= 100:
@@ -204,6 +220,7 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
             "category": category,
             "size_bytes": details.st_size,
             "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
+            "content_hash": _content_hash(resolved_path, details.st_size),
             "text_content": text_content,
             "ocr_lines": ocr_lines,
             "page_texts": page_texts,

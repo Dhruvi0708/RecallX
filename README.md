@@ -10,6 +10,7 @@ RecallX is a local-first desktop app that helps people find information across t
 - Keep selected folders up to date with local file-system monitoring. New and changed supported files are indexed incrementally; deleted and moved files are removed from their old paths. The persistent, debounced work queue resumes after an app restart, and indexing failures are retried automatically.
 - Exclude private or noisy content by adding a `.recallxignore` text file to a selected folder. Put one glob pattern per line (for example `Personal/**`, `*.tmp`, or `node_modules/`); comments can start with `#`. The exclusions are applied during scans, background updates, and startup reconciliation.
 - Preview indexed PDFs by page, view extracted text from Office documents, spreadsheets, Markdown and code, zoom images, and play supported audio/video files directly in RecallX. Quick Recall also has a preview action.
+- Discover screenshot categories and topics, related-file graphs, folder-based project suggestions, observed file-activity sessions, and exact or near-duplicate documents from the Discover workspace.
 - Recursively discover supported files and store names, relative paths, formats, sizes, and modified dates in a private local database.
 - Extract searchable text locally from plain text, source files, CSV, RTF, PDF, DOCX, PPTX, and XLSX files.
 - OCR screenshots, PNG/JPG/WEBP images, and image-only PDF pages on the local CPU; search recognized text and preview the source image with OCR region overlays and confidence details.
@@ -27,9 +28,9 @@ RecallX is a local-first desktop app that helps people find information across t
 
 RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not modify or upload original files. Semantic indexing downloads model weights once from Hugging Face when the user enables it; document contents and embeddings remain local. AI answers use a local Ollama model, so questions and retrieved passages stay on this device and do not incur hosted model usage charges. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`) and archives are listed as metadata but do not yet have text extraction.
 
-After installing this update, scan your folders again to add OCR text, screenshot preview data, and visual similarity hashes to existing library entries.
+After installing this update, scan your folders again to add OCR text, screenshot preview data, visual similarity hashes, and exact-duplicate fingerprints to existing library entries. Activity sessions record changes observed from this update onward; older history is not reconstructed.
 
-Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and markup files, ZIP metadata, and common audio/video formats for file search and preview. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
+Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and markup files, ZIP metadata, and common audio/video formats for file search and preview. Exact duplicate fingerprints are currently calculated for supported files up to 64 MB; larger files are skipped to keep indexing responsive. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
 
 ## Stack
 

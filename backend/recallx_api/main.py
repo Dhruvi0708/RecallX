@@ -7,6 +7,8 @@ import uuid
 import sqlite3
 import os
 import re
+from datetime import datetime, timezone
+from collections import Counter, defaultdict
 import hmac
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +30,7 @@ from recallx_api.storage import (
     search_suggestions, record_search_history, list_search_history, delete_search_history_item, clear_search_history,
     get_indexed_file_preview,
     set_search_feedback,
+    explore_files, activity_timeline, exact_duplicate_groups,
 )
 from recallx_api.watcher import watcher
 
@@ -359,6 +362,144 @@ def knowledge_timeline(period: str = "all", folder_id: str | None = None, catego
         return timeline_files(period, folder_id, category, offset=offset)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="Choose a valid period or file category.") from error
+
+
+_EXPLORE_STOP_WORDS = {"the", "and", "for", "with", "from", "that", "this", "your", "have", "will", "into", "are", "was", "not", "you", "but", "can", "our", "has", "all", "file", "document", "image", "screenshot", "png", "jpg", "pdf", "docx", "http", "https"}
+
+
+def _explore_terms(value: str, limit: int = 12) -> list[str]:
+    terms = [token.casefold() for token in re.findall(r"[\w-]{3,}", value, re.UNICODE)]
+    counts = Counter(term for term in terms if term not in _EXPLORE_STOP_WORDS and not term.isdigit())
+    return [term for term, _ in counts.most_common(limit)]
+
+
+def _screenshot_kind(item: dict[str, object]) -> str:
+    value = f"{item['name']} {item['relative_path']} {item['text']}".casefold()
+    if re.search(r"\b(receipt|invoice|subtotal|tax|total due|payment)\b|[$€£]\s?\d", value):
+        return "Receipt"
+    if re.search(r"\b(discord|slack|whatsapp|message|chat|sent\s+at|typing)\b", value):
+        return "Chat"
+    if re.search(r"\b(function|const|import |console\.log|def |class |error:|stack trace)\b", value):
+        return "Code"
+    if re.search(r"\b(powerpoint|slide\s+\d|presentation|keynote)\b", value):
+        return "Presentation"
+    if re.search(r"https?://|www\.|\b(address bar|search results|sign in|log in)\b", value):
+        return "Website"
+    if re.search(r"\b(todo|to-do|meeting notes|minutes|reminder|checklist)\b", value):
+        return "Notes"
+    return "Other"
+
+
+@app.get("/api/discover/screenshots", tags=["screenshot intelligence"])
+def discover_screenshots() -> dict[str, object]:
+    images = [item for item in explore_files(1200) if item["category"] == "Image"]
+    for item in images:
+        item["kind"] = _screenshot_kind(item)
+        item["topics"] = _explore_terms(f"{item['name']} {item['text']}", 5)
+        item.pop("text", None)
+    counts = Counter(str(item["kind"]) for item in images)
+    return {"items": images[:500], "categories": dict(counts), "visual_similarity": "local-perceptual-hash"}
+
+
+@app.get("/api/discover/graph", tags=["knowledge graph"])
+def discover_graph() -> dict[str, object]:
+    files = [item for item in explore_files(500) if item["text"].strip() or item["category"] == "Image"][:140]
+    documents = []
+    term_sets: list[set[str]] = []
+    for item in files:
+        terms = set(_explore_terms(f"{item['name']} {item['relative_path']} {item['text']}", 80))
+        term_sets.append(terms)
+        documents.append({key: item[key] for key in ("file_id", "folder_id", "folder_name", "name", "relative_path", "category", "modified_at")})
+        documents[-1]["topics"] = sorted(terms)[:4]
+    edges = []
+    for left in range(len(files)):
+        for right in range(left + 1, len(files)):
+            shared = term_sets[left] & term_sets[right]
+            if not shared:
+                continue
+            union = term_sets[left] | term_sets[right]
+            score = len(shared) / max(1, len(union))
+            same_folder = files[left]["folder_id"] == files[right]["folder_id"]
+            score += 0.08 if same_folder else 0
+            if score >= 0.13:
+                edges.append({"source": int(files[left]["file_id"]), "target": int(files[right]["file_id"]), "strength": round(min(1, score), 3), "reasons": sorted(shared)[:4]})
+    edges.sort(key=lambda item: float(item["strength"]), reverse=True)
+    return {"nodes": documents, "edges": edges[:500], "generated_at": datetime.now(timezone.utc).isoformat()}
+
+
+@app.get("/api/discover/projects", tags=["project discovery"])
+def discover_projects() -> list[dict[str, object]]:
+    files = [item for item in explore_files(1200) if item["category"] != "Archive"]
+    groups: dict[tuple[str, str], list[dict[str, object]]] = defaultdict(list)
+    for item in files:
+        parent = re.sub(r"\\", "/", str(item["relative_path"])).rsplit("/", 1)[0]
+        key = parent.split("/", 1)[0] if parent and parent != "." else str(item["folder_name"])
+        groups[(str(item["folder_id"]), key)].append(item)
+    projects = []
+    for (folder_id, key), members in groups.items():
+        if len(members) < 2:
+            continue
+        vocabulary = Counter(term for item in members for term in _explore_terms(f"{item['name']} {item['text']}", 8))
+        names = [term.title() for term, _ in vocabulary.most_common(2)]
+        project_name = key.replace("_", " ").replace("-", " ").strip().title() if key not in {".", ""} else " ".join(names)
+        if not project_name or project_name.casefold() == str(members[0]["folder_name"]).casefold():
+            project_name = " ".join(names) or f"{members[0]['folder_name']} workspace"
+        projects.append({
+            "id": f"{folder_id}:{key}", "name": project_name, "folder_name": members[0]["folder_name"],
+            "summary": ", ".join(term for term, _ in vocabulary.most_common(6)) or "Related files in one workspace folder",
+            "file_count": len(members), "updated_at": max(str(item["modified_at"]) for item in members),
+            "topics": [term for term, _ in vocabulary.most_common(5)],
+            "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
+        })
+    return sorted(projects, key=lambda item: str(item["updated_at"]), reverse=True)[:100]
+
+
+@app.get("/api/discover/activity", tags=["memory time machine"])
+def discover_activity() -> dict[str, object]:
+    events = activity_timeline(1000)
+    chronological = list(reversed(events))
+    sessions = []
+    for item in chronological:
+        timestamp = str(item["observed_at"])
+        try:
+            current = datetime.fromisoformat(timestamp)
+        except ValueError:
+            continue
+        if not sessions or (current - datetime.fromisoformat(str(sessions[-1]["ended_at"]))).total_seconds() > 1800:
+            sessions.append({"started_at": timestamp, "ended_at": timestamp, "event_count": 0, "files": [], "folder_name": item["folder_name"]})
+        session = sessions[-1]
+        session["ended_at"] = timestamp
+        session["event_count"] = int(session["event_count"]) + 1
+        label = str(item["relative_path"])
+        if label not in session["files"]:
+            session["files"].append(label)
+    return {"events": events, "sessions": [{**session, "files": session["files"][:12]} for session in reversed(sessions[-100:])], "retention_limit": 20000}
+
+
+@app.get("/api/discover/versions", tags=["document versions"])
+def discover_versions() -> dict[str, object]:
+    files = [item for item in explore_files(1200) if len(str(item["text"]).strip()) > 40]
+    exact = exact_duplicate_groups()
+    near = []
+    candidates = files[:180]
+    word_sets = [set(_explore_terms(str(item["text"]), 300)) for item in candidates]
+    for left in range(len(candidates)):
+        a = candidates[left]
+        a_words = word_sets[left]
+        if len(a_words) < 10:
+            continue
+        for right in range(left + 1, len(candidates)):
+            b = candidates[right]
+            if a.get("content_hash") and a.get("content_hash") == b.get("content_hash"):
+                continue
+            b_words = word_sets[right]
+            if len(b_words) < 10:
+                continue
+            score = len(a_words & b_words) / max(1, len(a_words | b_words))
+            if score >= 0.72:
+                near.append({"similarity": round(score, 3), "files": [{key: a[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}, {key: b[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}]})
+    near.sort(key=lambda item: float(item["similarity"]), reverse=True)
+    return {"exact_duplicates": exact, "near_duplicates": near[:100], "checked_text_files": len(candidates)}
 
 
 @app.get("/api/collections", tags=["collections"])

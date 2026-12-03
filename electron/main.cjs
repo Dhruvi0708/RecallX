@@ -168,6 +168,13 @@ ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
   return callLocalApi(`/api/timeline?${params.toString()}`)
 })
 
+ipcMain.handle('recallx:discover', async (event, section) => {
+  assertTrustedSender(event)
+  const routes = { screenshots: 'screenshots', graph: 'graph', projects: 'projects', activity: 'activity', versions: 'versions' }
+  if (typeof section !== 'string' || !Object.hasOwn(routes, section)) throw new Error('Choose a valid discovery view.')
+  return callLocalApi(`/api/discover/${routes[section]}`)
+})
+
 ipcMain.handle('recallx:list-collections', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/collections')
