@@ -170,7 +170,7 @@ ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
 
 ipcMain.handle('recallx:discover', async (event, section) => {
   assertTrustedSender(event)
-  const routes = { screenshots: 'screenshots', graph: 'graph', projects: 'projects', activity: 'activity', versions: 'versions' }
+  const routes = { screenshots: 'screenshots', graph: 'graph', projects: 'projects', activity: 'activity', versions: 'versions', declutter: 'declutter', rediscovery: 'rediscovery', favorites: 'favorites' }
   if (typeof section !== 'string' || !Object.hasOwn(routes, section)) throw new Error('Choose a valid discovery view.')
   return callLocalApi(`/api/discover/${routes[section]}`)
 })
@@ -284,6 +284,22 @@ ipcMain.handle('recallx:copy-file-text', async (event, fileId) => {
   return true
 })
 
+ipcMain.handle('recallx:file-annotation', async (event, fileId, annotation) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1 || !annotation || typeof annotation !== 'object') throw new Error('Invalid file annotation.')
+  const body = { pinned: Boolean(annotation.pinned), tags: Array.isArray(annotation.tags) ? annotation.tags.filter(tag => typeof tag === 'string').slice(0, 12).map(tag => tag.slice(0, 24)) : [], note: typeof annotation.note === 'string' ? annotation.note.slice(0, 1000) : '' }
+  return callLocalApi(`/api/files/${fileId}/annotation`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:move-to-trash', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: path.basename(filePath) })
+  if (answer.response !== 0) return false
+  await shell.trashItem(filePath)
+  await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
+  return true
+})
+
 ipcMain.handle('recallx:semantic-search', async (event, query, filters = {}) => {
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
@@ -305,10 +321,11 @@ ipcMain.handle('recallx:answer-status', async event => {
   return callLocalApi('/api/answers/status')
 })
 
-ipcMain.handle('recallx:answer-question', async (event, query, filters = {}) => {
+ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, history = []) => {
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.trim().length < 1 || query.length > 300) throw new Error('Ask a question up to 300 characters long.')
   const body = { query: query.trim() }
+  if (Array.isArray(history)) body.history = history.filter(turn => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8).map(turn => ({ role: turn.role, content: turn.content.slice(0, 2000) }))
   if (filters && typeof filters === 'object') {
     if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
     if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) body.category = filters.category

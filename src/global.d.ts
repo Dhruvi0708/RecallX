@@ -189,7 +189,11 @@ interface RecallXVersionData {
   checked_text_files: number
 }
 
-type RecallXDiscoverPayload = { items: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories: Record<string, number>; visual_similarity: string } | RecallXGraphData | RecallXProject[] | RecallXActivityData | RecallXVersionData
+interface RecallXAnnotation { file_id: number; pinned: boolean; tags: string[]; note: string; updated_at?: string; name: string; folder_name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string }
+interface RecallXDeclutterData { file_count: number; total_bytes: number; by_folder: Array<{ name: string; size_bytes: number }>; by_type: Array<{ name: string; size_bytes: number }>; large_files: RecallXExploreFile[]; forgotten_downloads: Array<RecallXExploreFile & { age_days: number }>; exact_duplicates: RecallXVersionData['exact_duplicates']; recycle_bin_only: boolean }
+interface RecallXRediscoveryData { forgotten: RecallXExploreFile[]; connections: Array<{ older: RecallXExploreFile; recent: RecallXExploreFile; topics: string[]; score: number }>; on_this_day: Array<RecallXExploreFile & { years_ago: number }> }
+
+type RecallXDiscoverPayload = { items: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories: Record<string, number>; visual_similarity: string } | RecallXGraphData | RecallXProject[] | RecallXActivityData | RecallXVersionData | RecallXDeclutterData | RecallXRediscoveryData | RecallXAnnotation[]
 
 interface RecallXIndexingStatus {
   active_folders: number
@@ -213,7 +217,9 @@ interface RecallXDesktopBridge {
   getPreferences: () => Promise<RecallXPreferences>
   savePreferences: (preferences: RecallXPreferences) => Promise<RecallXPreferences>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
-  discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions'): Promise<RecallXDiscoverPayload>
+  discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'): Promise<RecallXDiscoverPayload>
+  setFileAnnotation: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => Promise<RecallXAnnotation>
+  moveToTrash: (fileId: number) => Promise<boolean>
   listCollections: () => Promise<RecallXSmartCollection[]>
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
@@ -235,7 +241,7 @@ interface RecallXDesktopBridge {
   startSemanticIndex: () => Promise<{ job_id: string }>
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
   getAnswerStatus: () => Promise<RecallXAnswerStatus>
-  answerQuestion: (query: string, filters?: RecallXSearchFilters) => Promise<RecallXAnswer>
+  answerQuestion: (query: string, filters?: RecallXSearchFilters, history?: Array<{ role: 'user' | 'assistant'; content: string }>) => Promise<RecallXAnswer>
   getFilePreview: (fileId: number) => Promise<RecallXFilePreview>
   findSimilarImages: (fileId: number, folderId?: string) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>

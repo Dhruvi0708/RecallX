@@ -14,11 +14,50 @@ MAX_TEXT_BYTES = 40 * 1024 * 1024
 MAX_EXTRACTED_CHARACTERS = 500_000
 MAX_OCR_LINES = 500
 MAX_IMAGE_PIXELS = 40_000_000
+MAX_ARCHIVE_TEXT_BYTES = 20 * 1024 * 1024
+MAX_ARCHIVE_MEMBER_BYTES = 4 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 500
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py",
-    ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp",
+    ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".log", ".yaml",
+    ".yml", ".toml", ".ini", ".sql", ".sh", ".bat", ".ps1", ".ipynb",
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+ARCHIVE_TEXT_TYPES = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".xhtml", ".opf", ".py", ".js", ".ts", ".css", ".rtf", ".log", ".yaml", ".yml", ".toml", ".ini", ".sql", ".sh", ".bat", ".ps1", ".ipynb"}
+
+
+def _archive_text(path: Path) -> str:
+    """Read bounded text members without extracting archive paths to disk."""
+    parts: list[str] = []
+    total = 0
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for index, member in enumerate(archive.infolist()):
+                if index >= MAX_ARCHIVE_MEMBERS or member.is_dir() or member.flag_bits & 1:
+                    continue
+                name = member.filename.replace("\\", "/")
+                extension = Path(name).suffix.casefold()
+                if extension not in ARCHIVE_TEXT_TYPES or member.file_size > MAX_ARCHIVE_MEMBER_BYTES:
+                    continue
+                if member.file_size and (member.compress_size == 0 or member.file_size / member.compress_size > 100):
+                    continue
+                if total + member.file_size > MAX_ARCHIVE_TEXT_BYTES:
+                    break
+                raw = archive.read(member)
+                if len(raw) != member.file_size:
+                    continue
+                value = raw.decode("utf-8-sig", errors="replace")
+                if extension in {".html", ".htm", ".xhtml", ".xml", ".opf"}:
+                    value = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", value, flags=re.IGNORECASE | re.DOTALL)
+                    value = re.sub(r"<[^>]+>", " ", value)
+                    value = re.sub(r"&(?:nbsp|#160);", " ", value, flags=re.IGNORECASE)
+                parts.append(f"[{name}]\n{value}")
+                total += len(raw)
+                if sum(map(len, parts)) >= MAX_EXTRACTED_CHARACTERS:
+                    break
+    except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        return ""
+    return "\n\n".join(parts)[:MAX_EXTRACTED_CHARACTERS]
 
 
 @functools.lru_cache(maxsize=1)
@@ -65,6 +104,8 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
         return "", [], []
 
     extension = path.suffix.casefold()
+    if extension in {".zip", ".epub"}:
+        return _archive_text(path)
     if extension in IMAGE_EXTENSIONS:
         import cv2
 

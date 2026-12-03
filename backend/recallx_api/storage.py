@@ -237,6 +237,17 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE INDEX activity_events_observed ON activity_events(observed_at DESC);
                 INSERT INTO schema_migrations(version, applied_at) VALUES (11, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 12:
+            connection.executescript("""
+                CREATE TABLE file_annotations (
+                    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO schema_migrations(version, applied_at) VALUES (12, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -951,6 +962,34 @@ def exact_duplicate_groups() -> list[dict[str, object]]:
     return result
 
 
+def get_file_annotations() -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT a.file_id, a.pinned, a.tags_json, a.note, f.name, f.relative_path, f.extension, f.category, "
+            "f.size_bytes, f.modified_at, f.folder_id, d.name AS folder_name "
+            "FROM file_annotations a JOIN files f ON f.id=a.file_id JOIN folders d ON d.id=f.folder_id "
+            "WHERE a.pinned=1 OR a.note<>'' OR a.tags_json<>'[]' ORDER BY a.pinned DESC, a.updated_at DESC"
+        ).fetchall()
+    return [{"file_id": int(row["file_id"]), "pinned": bool(row["pinned"]), "tags": json.loads(row["tags_json"]),
+             "note": str(row["note"]), "name": str(row["name"]), "relative_path": str(row["relative_path"]),
+             "extension": str(row["extension"]), "category": str(row["category"]), "size_bytes": int(row["size_bytes"]),
+             "modified_at": str(row["modified_at"]), "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"])} for row in rows]
+
+
+def update_file_annotation(file_id: int, pinned: bool, tags: list[str], note: str) -> dict[str, object]:
+    cleaned_tags = list(dict.fromkeys(tag.strip()[:24] for tag in tags if tag.strip()))[:12]
+    cleaned_note = note.strip()[:1000]
+    with _connect() as connection:
+        if not connection.execute("SELECT 1 FROM files WHERE id=?", (file_id,)).fetchone():
+            raise ValueError("That file is no longer in the local index.")
+        connection.execute(
+            "INSERT INTO file_annotations(file_id, pinned, tags_json, note, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(file_id) DO UPDATE SET pinned=excluded.pinned, tags_json=excluded.tags_json, note=excluded.note, updated_at=excluded.updated_at",
+            (file_id, int(pinned), json.dumps(cleaned_tags, ensure_ascii=False), cleaned_note, _utc_now()),
+        )
+    return {"file_id": file_id, "pinned": pinned, "tags": cleaned_tags, "note": cleaned_note}
+
+
 def list_smart_collections() -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
@@ -1040,6 +1079,15 @@ def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     target = (root / row["relative_path"]).resolve(strict=True)
     target.relative_to(root)
     return target, str(row["extension"]).casefold()
+
+
+def remove_indexed_file(file_id: int) -> bool:
+    """Remove one file's local index entry after the desktop app moves it to the OS trash."""
+    with _connect() as connection:
+        cursor = connection.execute("DELETE FROM files WHERE id=?", (file_id,))
+        if cursor.rowcount:
+            connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
+    return cursor.rowcount > 0
 
 
 def get_indexed_file_text(file_id: int, limit: int = 200_000) -> str | None:

@@ -14,7 +14,7 @@ const fileGroups = [
   { title: 'Images', formats: 'PNG, JPG/JPEG, WEBP', icon: FileImage, tint: 'rose' },
   { title: 'Spreadsheets', formats: 'XLS/XLSX, CSV', icon: FileSpreadsheet, tint: 'sage' },
   { title: 'Presentations & code', formats: 'PPT/PPTX, JS, TS, PY, MD', icon: FileCode2, tint: 'lilac' },
-  { title: 'Archives', formats: 'ZIP file details only', icon: FileArchive, tint: 'sand' },
+  { title: 'Archives & ebooks', formats: 'ZIP, EPUB · safe text indexing', icon: FileArchive, tint: 'sand' },
 ]
 
 function formatBytes(bytes: number) {
@@ -171,13 +171,14 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
   </section>
 }
 
-function AnswerPanel({ answer, loading, query }: { answer: RecallXAnswer | null; loading: boolean; query: string }) {
+function AnswerPanel({ answer, loading, query, history, onOpenFile }: { answer: RecallXAnswer | null; loading: boolean; query: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; onOpenFile: (fileId: number) => void }) {
   if (!loading && !answer) return null
   return <section className="answer-panel" aria-live="polite">
     <div className="answer-heading"><span className="answer-sparkle"><Sparkles size={18} /></span><div><p className="section-kicker">PRIVATE AI ANSWER</p><h2>{loading ? 'Looking through your files…' : 'Here’s what I found'}</h2></div><span className="answer-local-pill"><LockKeyhole size={13} /> LOCAL MODEL</span></div>
+    {history.length > 0 && <details className="answer-conversation"><summary>Recent follow-up context · {Math.ceil(history.length / 2)} earlier exchange{history.length > 2 ? 's' : ''}</summary><div>{history.map((turn, index) => <p className={`conversation-${turn.role}`} key={`${index}-${turn.content.slice(0, 18)}`}><strong>{turn.role === 'user' ? 'You' : 'RecallX'}:</strong> {turn.content}</p>)}</div></details>}
     {loading ? <div className="answer-loading"><span className="progress-track"><span className="progress-fill" /></span><span>Reading the best passages for “{query}”</span></div> : answer && <>
       <p className="answer-text">{answer.answer}</p>
-      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><strong>{source.name}</strong><small>{source.folder_name} · {source.relative_path}</small>{source.source_references?.length ? <small className="answer-source-reference">{source.source_references.join(' · ')}</small> : null}<blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
+      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><button className="answer-source-open" onClick={() => onOpenFile(source.file_id)}>{source.name}<ArrowRight size={13} /></button><small>{source.folder_name} · {source.relative_path}</small>{source.source_references?.length ? <small className="answer-source-reference">{source.source_references.join(' · ')}</small> : null}<blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
       <p className="answer-footnote">Generated on this device with {answer.model_name}. Your passages were not sent to a cloud AI service.</p>
     </>}
   </section>
@@ -187,7 +188,7 @@ function renderMatchedSnippet(snippet: string) {
   return snippet.split(/(\[\[.*?\]\])/g).map((part, index) => part.startsWith('[[') && part.endsWith(']]') ? <mark key={index}>{part.slice(2, -2)}</mark> : part)
 }
 
-function SearchResults({ results, loading, query, hasSearched, onPreview, onFeedback, previewingFileId, selectedFileIds, onToggleSelection, onSelectAll, onSearchWithinSelected, isLimited, onClearFileLimit }: { results: RecallXSearchResult[]; query: string; hasSearched: boolean; loading: boolean; onPreview: (result: RecallXSearchResult) => void; onFeedback: (fileId: number, rating: -1 | 1) => void; previewingFileId: number; selectedFileIds: number[]; onToggleSelection: (fileId: number) => void; onSelectAll: (fileIds: number[]) => void; onSearchWithinSelected: () => void; isLimited: boolean; onClearFileLimit: () => void }) {
+function SearchResults({ results, loading, query, hasSearched, onPreview, onFeedback, previewingFileId, selectedFileIds, onToggleSelection, onSelectAll, onSearchWithinSelected, isLimited, onClearFileLimit, favoriteIds, onToggleFavorite }: { results: RecallXSearchResult[]; query: string; hasSearched: boolean; loading: boolean; onPreview: (result: RecallXSearchResult) => void; onFeedback: (fileId: number, rating: -1 | 1) => void; previewingFileId: number; selectedFileIds: number[]; onToggleSelection: (fileId: number) => void; onSelectAll: (fileIds: number[]) => void; onSearchWithinSelected: () => void; isLimited: boolean; onClearFileLimit: () => void; favoriteIds: number[]; onToggleFavorite: (fileId: number) => void }) {
   if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Searching your local index…</strong></div>
   if (!hasSearched) return <div className="search-empty"><Search size={22} /><strong>Search what you remember</strong><span>RecallX searches file names, folders, and text extracted on this device.</span></div>
   if (!results.length) return <div className="search-empty"><Search size={22} /><strong>No files match these filters</strong><span>Try another phrase or broaden your folder and file type filters.</span></div>
@@ -199,6 +200,7 @@ function SearchResults({ results, loading, query, hasSearched, onPreview, onFeed
       <FileTypeIcon category={result.category} />
       <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote><details className="match-explanation"><summary>Why this matched</summary><ul>{(result.match_reasons?.length ? result.match_reasons : [result.match_type === 'meaning' ? 'Related to your query by meaning' : 'Matched your search terms']).map(reason => <li key={reason}>{reason}</li>)}</ul></details><div className="search-feedback" aria-label="Rate this result"><span>Was this useful?</span><button type="button" aria-label="Mark result helpful" aria-pressed={result.feedback_rating === 1} onClick={() => onFeedback(result.file_id, 1)}><ThumbsUp size={13} /></button><button type="button" aria-label="Mark result not helpful" aria-pressed={result.feedback_rating === -1} onClick={() => onFeedback(result.file_id, -1)}><ThumbsDown size={13} /></button></div></div>
       <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>
+      <button className={`favorite-toggle ${favoriteIds.includes(result.file_id) ? 'is-favorite' : ''}`} title={favoriteIds.includes(result.file_id) ? 'Unpin memory' : 'Pin memory'} aria-label={favoriteIds.includes(result.file_id) ? `Unpin ${result.name}` : `Pin ${result.name}`} aria-pressed={favoriteIds.includes(result.file_id)} onClick={() => onToggleFavorite(result.file_id)}><Bookmark size={16} /></button>
       <span className="file-date">{formatDate(result.modified_at)}</span>
     </article>)}</div>
   </section>
@@ -266,9 +268,9 @@ function FileTypeIcon({ category }: { category: string }) {
   return <span className={`file-type-icon type-${category.toLowerCase()}`}><Icon size={17} /></span>
 }
 
-type DiscoverTab = 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions'
+type DiscoverTab = 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'
 
-function DiscoverWorkspace({ tab, payload, loading, error, onTab, onRefresh, onOpenFile, onSearchScreenshots }: { tab: DiscoverTab; payload: unknown; loading: boolean; error: string; onTab: (tab: DiscoverTab) => void; onRefresh: () => void; onOpenFile: (fileId: number) => void; onSearchScreenshots: () => void }) {
+function DiscoverWorkspace({ tab, payload, loading, error, onTab, onRefresh, onOpenFile, onSearchScreenshots, onTrash, onAnnotate }: { tab: DiscoverTab; payload: unknown; loading: boolean; error: string; onTab: (tab: DiscoverTab) => void; onRefresh: () => void; onOpenFile: (fileId: number) => void; onSearchScreenshots: () => void; onTrash: (fileId: number) => void; onAnnotate: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => void }) {
   const [compareData, setCompareData] = useState<{ files: RecallXExploreFile[]; texts: [string, string] } | null>(null)
   const [compareLoading, setCompareLoading] = useState(false)
   async function compareFiles(files: RecallXExploreFile[]) {
@@ -280,8 +282,8 @@ function DiscoverWorkspace({ tab, payload, loading, error, onTab, onRefresh, onO
     } catch (reason) { setCompareData({ files: files.slice(0, 2), texts: [reason instanceof Error ? reason.message : 'The first document could not be read.', 'The second document could not be read.'] }) }
     finally { setCompareLoading(false) }
   }
-  const titles: Record<DiscoverTab, string> = { screenshots: 'Screenshot Intelligence', graph: 'Knowledge Graph', projects: 'Project Discovery', activity: 'Memory Time Machine', versions: 'Document Versions' }
-  const tabs: Array<{ id: DiscoverTab; label: string }> = [{ id: 'screenshots', label: 'Screenshots' }, { id: 'graph', label: 'Knowledge graph' }, { id: 'projects', label: 'Projects' }, { id: 'activity', label: 'Time machine' }, { id: 'versions', label: 'Versions' }]
+  const titles: Record<DiscoverTab, string> = { screenshots: 'Screenshot Intelligence', graph: 'Knowledge Graph', projects: 'Project Discovery', activity: 'Memory Time Machine', versions: 'Document Versions', declutter: 'Digital Declutter', rediscovery: 'Memory Rediscovery', favorites: 'Pinned memories' }
+  const tabs: Array<{ id: DiscoverTab; label: string }> = [{ id: 'screenshots', label: 'Screenshots' }, { id: 'graph', label: 'Knowledge graph' }, { id: 'projects', label: 'Projects' }, { id: 'activity', label: 'Time machine' }, { id: 'versions', label: 'Versions' }, { id: 'declutter', label: 'Declutter' }, { id: 'rediscovery', label: 'Rediscover' }, { id: 'favorites', label: 'Pinned' }]
   const renderContent = () => {
     if (loading) return <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Connecting memories…</strong></div>
     if (error) return <div className="search-empty"><AlertCircle size={22} /><strong>Could not load this view</strong><span>{error}</span><button className="collection-open" onClick={onRefresh}>Try again</button></div>
@@ -307,6 +309,20 @@ function DiscoverWorkspace({ tab, payload, loading, error, onTab, onRefresh, onO
     if (tab === 'activity') {
       const data = payload as RecallXActivityData
       return data?.events?.length ? <><div className="graph-caption"><span>{data.sessions.length} observed work sessions</span><span>History is local and capped at {data.retention_limit.toLocaleString()} events. Recording begins when files change.</span></div><div className="activity-session-list">{data.sessions.map((session, index) => <section className="activity-session" key={`${session.started_at}-${index}`}><header><div><strong>{session.folder_name}</strong><small>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(session.started_at))}</small></div><span>{session.event_count} changes</span></header><div className="activity-event-list">{session.files.map(path => <div key={path}><Clock3 size={14} /><span>{path}</span></div>)}</div></section>)}</div></> : <div className="search-empty"><Clock3 size={22} /><strong>History starts with observed changes</strong><span>As files are added, edited, renamed, or deleted in watched folders, RecallX will group that activity into sessions.</span></div>
+    }
+    if (tab === 'declutter') {
+      const data = payload as RecallXDeclutterData
+      const candidates = [...(data?.large_files || []), ...(data?.forgotten_downloads || [])].filter((file, index, items) => items.findIndex(item => item.file_id === file.file_id) === index)
+      const maxFolder = Math.max(1, ...(data?.by_folder || []).map(row => row.size_bytes))
+      return <><div className="summary-grid"><div className="summary-card"><span>Indexed library</span><strong>{formatBytes(data?.total_bytes || 0)}</strong></div><div className="summary-card"><span>Files reviewed</span><strong>{(data?.file_count || 0).toLocaleString()}</strong></div><div className="summary-card"><span>Duplicate groups</span><strong>{data?.exact_duplicates?.length || 0}</strong></div></div><div className="graph-caption"><span>Space by folder</span><span>Cleanup sends files to the Windows Recycle Bin after confirmation.</span></div><div className="declutter-bars">{(data?.by_folder || []).slice(0, 8).map(row => <div key={row.name}><span>{row.name}</span><div><i style={{ width: `${Math.max(2, row.size_bytes / maxFolder * 100)}%` }} /></div><b>{formatBytes(row.size_bytes)}</b></div>)}</div><section className="version-groups"><h3>Large or forgotten files</h3>{candidates.length ? candidates.slice(0, 40).map(file => <article className="version-group" key={file.file_id}><div className="declutter-file"><button onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button><span>{formatBytes(file.size_bytes || 0)}</span><button className="collection-delete" title="Move to Windows Recycle Bin" aria-label={`Move ${file.name} to Recycle Bin`} onClick={() => onTrash(file.file_id)}><Trash2 size={16} /></button></div></article>) : <div className="search-empty"><Check size={22} /><strong>No cleanup candidates right now</strong><span>RecallX will surface large files and older items from Downloads here.</span></div>}</section><section className="version-groups"><h3>Exact duplicate groups</h3>{data?.exact_duplicates?.length ? data.exact_duplicates.slice(0, 20).map(group => <div className="version-group" key={group.content_hash}><h3>{group.copies} identical copies · {formatBytes(group.files[0]?.size_bytes || 0)} each</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><Copy size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button>)}</div>) : <p className="section-description">No identical copies were found in the indexed library.</p>}</section></>
+    }
+    if (tab === 'rediscovery') {
+      const data = payload as RecallXRediscoveryData
+      return <><section className="version-groups"><h3>On this day</h3>{data?.on_this_day?.length ? data.on_this_day.map(file => <button className="rediscovery-row" key={file.file_id} onClick={() => onOpenFile(file.file_id)}><CalendarDays size={16} /><span><strong>{file.name}</strong><small>{file.years_ago} {file.years_ago === 1 ? 'year' : 'years'} ago · {file.folder_name}</small></span></button>) : <p className="section-description">No files from this calendar day yet. Memories appear as your library grows.</p>}</section><section className="version-groups"><h3>Old ideas connected to recent work</h3>{data?.connections?.length ? data.connections.slice(0, 20).map((item, index) => <article className="rediscovery-connection" key={`${item.older.file_id}-${item.recent.file_id}-${index}`}><button onClick={() => onOpenFile(item.older.file_id)}><History size={15} /><span><strong>{item.older.name}</strong><small>Earlier memory · {item.older.folder_name}</small></span></button><ArrowRight size={16} /><button onClick={() => onOpenFile(item.recent.file_id)}><Sparkles size={15} /><span><strong>{item.recent.name}</strong><small>Recent connection · {item.recent.folder_name}</small></span></button>{item.topics.length > 0 && <div className="discover-topics">{item.topics.map(topic => <span key={topic}>{topic}</span>)}</div>}</article>) : <p className="section-description">As you add and update documents, RecallX will connect old notes with related recent work.</p>}</section><section className="version-groups"><h3>Forgotten files</h3>{data?.forgotten?.length ? data.forgotten.slice(0, 30).map(file => <button className="rediscovery-row" key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {formatDate(file.modified_at)}</small></span></button>) : <p className="section-description">No older indexed documents with readable text to rediscover yet.</p>}</section></>
+    }
+    if (tab === 'favorites') {
+      const favorites = payload as RecallXAnnotation[]
+      return favorites?.length ? <div className="discover-card-grid">{favorites.map(file => <article className="discover-card" key={file.file_id}><button className="discover-card-open" onClick={() => onOpenFile(file.file_id)}><Bookmark size={17} /><strong>{file.name}</strong></button><small>{file.folder_name} · {file.relative_path}</small>{file.note && <p className="favorite-note">{file.note}</p>}<div className="discover-topics">{file.tags.map(tag => <span key={tag}>{tag}</span>)}</div><div className="favorite-actions"><button className="collection-open" onClick={() => { const value = window.prompt('Tags separated by commas', file.tags.join(', ')); if (value !== null) onAnnotate(file.file_id, { pinned: true, tags: value.split(',').map(tag => tag.trim()).filter(Boolean), note: file.note }) }}>Edit tags</button><button className="collection-open" onClick={() => { const value = window.prompt('A private note about this file', file.note); if (value !== null) onAnnotate(file.file_id, { pinned: true, tags: file.tags, note: value }) }}>Edit note</button><button className="collection-delete" onClick={() => onAnnotate(file.file_id, { pinned: false, tags: file.tags, note: file.note })} aria-label={`Unpin ${file.name}`} title="Unpin"><X size={15} /></button></div></article>)}</div> : <div className="search-empty"><Bookmark size={22} /><strong>No pinned files yet</strong><span>Pin a result from search to keep important memories in this space.</span></div>
     }
     const data = payload as RecallXVersionData
     const exact = data?.exact_duplicates || []
@@ -450,10 +466,11 @@ function MainApp() {
   const [preferences, setPreferences] = useState<RecallXPreferences>({ quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false })
   const [savingPreferences, setSavingPreferences] = useState(false)
   const [preferencesError, setPreferencesError] = useState('')
-  const [discoverTab, setDiscoverTab] = useState<DiscoverTab>('screenshots')
+  const [discoverTab, setDiscoverTab] = useState<DiscoverTab>('declutter')
   const [discoverPayload, setDiscoverPayload] = useState<unknown>(null)
   const [discoverLoading, setDiscoverLoading] = useState(false)
   const [discoverError, setDiscoverError] = useState('')
+  const [annotations, setAnnotations] = useState<RecallXAnnotation[]>([])
   const [serviceOnline, setServiceOnline] = useState(false)
   const [indexingStatus, setIndexingStatus] = useState<RecallXIndexingStatus | null>(null)
   const [folders, setFolders] = useState<FolderItem[]>([])
@@ -480,6 +497,7 @@ function MainApp() {
   const [answerStatus, setAnswerStatus] = useState<RecallXAnswerStatus>({ status: 'ollama_missing', model_name: 'qwen2.5:1.5b-instruct', ollama_running: false, model_installed: false })
   const [answer, setAnswer] = useState<RecallXAnswer | null>(null)
   const [answerLoading, setAnswerLoading] = useState(false)
+  const [askHistory, setAskHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-ask-history') || '[]'); return Array.isArray(value) ? value.filter((turn): turn is { role: 'user' | 'assistant'; content: string } => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8) : [] } catch { return [] } })
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
   const [filePreview, setFilePreview] = useState<{ result: RecallXSearchResult; preview: RecallXFilePreview } | null>(null)
   const [similarResults, setSimilarResults] = useState<RecallXSearchResult[]>([])
@@ -510,13 +528,14 @@ function MainApp() {
         setServiceOnline(value)
         if (!value) return
         try {
-          const [saved, semantic, localAnswer, savedCollections, history] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections(), window.recallx!.getSearchHistory()])
+          const [saved, semantic, localAnswer, savedCollections, history, savedAnnotations] = await Promise.all([window.recallx!.listFolders(), window.recallx!.getSemanticStatus(), window.recallx!.getAnswerStatus(), window.recallx!.listCollections(), window.recallx!.getSearchHistory(), window.recallx!.discover('favorites')])
           if (alive) {
             setFolders(saved.map(folder => ({ folderId: folder.folder_id, name: folder.name, scan: folder.scan, watching: folder.watching })))
             setSemanticStatus(semantic)
             setAnswerStatus(localAnswer)
             setCollections(savedCollections)
             setSearchHistory(history)
+            setAnnotations(savedAnnotations as RecallXAnnotation[])
           }
         } catch {
           if (alive) setError('Your local index could not be opened. Check available disk space and restart RecallX.')
@@ -639,6 +658,23 @@ function MainApp() {
   async function openDiscoveredFile(fileId: number) {
     try { await window.recallx?.openFile(fileId) }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'That file could not be opened.') }
+  }
+
+  async function updateAnnotation(fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) {
+    if (!window.recallx) return
+    try { const saved = await window.recallx.setFileAnnotation(fileId, annotation); setAnnotations(current => [...current.filter(item => item.file_id !== fileId), saved]); if (page === 'discover') await loadDiscover(discoverTab) }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file note could not be saved.') }
+  }
+
+  function toggleFavorite(fileId: number) {
+    const previous = annotations.find(item => item.file_id === fileId)
+    void updateAnnotation(fileId, { pinned: !previous?.pinned, tags: previous?.tags || [], note: previous?.note || '' })
+  }
+
+  async function moveToTrash(fileId: number) {
+    if (!window.recallx) return
+    try { const moved = await window.recallx.moveToTrash(fileId); if (moved) { await loadDiscover(discoverTab); if (searchHasRun) await runSearch(searchSubmittedQuery, searchFilters, searchMode) } }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file could not be moved to the Recycle Bin.') }
   }
 
   function searchScreenshots() {
@@ -833,9 +869,11 @@ function MainApp() {
     setAnswerLoading(true)
     setSearchLoading(true)
     try {
-      const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, answerFilters), runSearch(query, answerFilters, searchMode)])
+      const userTurn = { role: 'user' as const, content: query }
+      const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, answerFilters, askHistory), runSearch(query, answerFilters, searchMode)])
       setAnswer(nextAnswer)
       setSearchResults(nextResults)
+      setAskHistory(previous => { const next = [...previous, userTurn, { role: 'assistant' as const, content: nextAnswer.answer }].slice(-8); try { localStorage.setItem('recallx-ask-history', JSON.stringify(next)) } catch {}; return next })
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The local model could not answer this question.') }
     finally { setAnswerLoading(false); setSearchLoading(false) }
@@ -950,8 +988,9 @@ function MainApp() {
       <header className="topbar"><div className="breadcrumb"><span>My workspace</span><ChevronRight size={15} /><strong>{{ home: 'Getting started', folders: 'My folders', search: 'Search', timeline: 'Timeline', collections: 'Collections', discover: 'Discover' }[page]}</strong></div><div className="topbar-right"><StatusPill online={serviceOnline} /><button className="theme-button" onClick={() => { setPreferencesError(''); setSettingsOpen(true) }}><Settings2 size={17} /><span>Preferences</span></button><ThemeButton dark={dark} onToggle={() => setDark(value => !value)} /></div></header>
       <div className="page-content">
         {page === 'home' ? <>
-          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> PHASE 9 · YOUR KNOWLEDGE, ORGANIZED</span></section>
+          <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> LOCAL DISCOVERY · YOUR LIBRARY</span></section>
           <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
+          <section className="dashboard-shortcuts"><div className="section-heading"><div><p className="section-kicker">YOUR RECALLX DASHBOARD</p><h2>Your library at a glance</h2><p className="section-description">Pick up where you left off or revisit a useful corner of your library.</p></div></div><div className="dashboard-grid"><article><span className="dashboard-number">{folders.length}</span><strong>Watched folders</strong><small>Chosen by you · stored locally</small><button onClick={() => setPage('folders')}>Manage folders<ArrowRight size={13} /></button></article><article><span className="dashboard-number">{annotations.filter(item => item.pinned).length}</span><strong>Pinned memories</strong><small>Notes and tags you saved</small><button onClick={() => { setDiscoverTab('favorites'); setPage('discover') }}>Open pinned<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><Sparkles size={22} /></span><strong>Rediscover something</strong><small>Reconnect older files with today’s work</small><button onClick={() => { setDiscoverTab('rediscovery'); setPage('discover') }}>Rediscover<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><HardDrive size={22} /></span><strong>Make room</strong><small>Review large files and duplicates</small><button onClick={() => { setDiscoverTab('declutter'); setPage('discover') }}>Review storage<ArrowRight size={13} /></button></article></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
           <section className="steps-section"><div className="section-heading"><div><p className="section-kicker">SIMPLE BY DESIGN</p><h2>Here’s how RecallX works</h2><p className="section-description">No setup wizard, no cloud account. Just three small steps.</p></div></div><div className="steps-grid">
@@ -959,7 +998,7 @@ function MainApp() {
             <article className="step-card"><span className="step-number">02</span><div className="step-card-icon icon-scan"><Search size={20} /></div><h3>Index your files</h3><p>Text is extracted locally for documents you can search.</p><span className="step-state upcoming">ON THIS DEVICE</span></article>
             <article className="step-card"><span className="step-number">03</span><div className="step-card-icon icon-find"><Clock3 size={20} /></div><h3>Find what you remember</h3><p>Search file names, folders, and indexed document text.</p><span className="step-state upcoming">PRIVATE SEARCH</span></article>
           </div></section>
-          <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div></section>
+          <section className="formats-section"><div className="formats-heading"><div><p className="section-kicker">WHAT CAN I ADD?</p><h2>Common file types are welcome</h2></div><p>Unsupported files are simply skipped.</p></div><div className="format-grid">{fileGroups.map(group => { const Icon = group.icon; return <article className="format-card" key={group.title}><span className={`format-icon ${group.tint}`}><Icon size={19} /></span><span><strong>{group.title}</strong><small>{group.formats}</small></span></article> })}</div><p className="format-footnote">ZIP and EPUB archives are read safely in place: text files are indexed without extracting archive contents to disk.</p></section>
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <div className="search-composer" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowSearchSuggestions(false) }}>
@@ -993,10 +1032,10 @@ function MainApp() {
           </section>}
           {searchIntent.length > 0 && <div className="search-intent-note"><Sparkles size={14} /><span>Understood as: {searchIntent.join(' · ')}</span></div>}
           {searchSubmittedQuery && !searchFilters.fileIds?.length && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
-          <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} />
+          <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} history={askHistory.slice(0, -2)} onOpenFile={openDiscoveredFile} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
-          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} />
-        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} /> : page === 'timeline' ? <>
+          <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} favoriteIds={annotations.filter(item => item.pinned).map(item => item.file_id)} onToggleFavorite={toggleFavorite} />
+        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
