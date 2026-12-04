@@ -3,7 +3,7 @@ import type { FormEvent, KeyboardEvent } from 'react'
 import {
   AlertCircle, ArrowRight, ArrowDown, ArrowUp, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Copy, CornerDownLeft,
   Eye, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderCheck, FolderOpen, HardDrive,
-  History, LockKeyhole, Moon, Plus, Search, Settings2, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X,
+  History, LockKeyhole, Moon, Plus, Search, Settings2, ShieldCheck, Sparkles, Sun, ThumbsDown, ThumbsUp, Trash2, X, Command,
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections' | 'discover' | 'privacy'
@@ -130,6 +130,38 @@ function ThemeButton({ dark, onToggle }: { dark: boolean; onToggle: () => void }
   return <button className="theme-button" onClick={onToggle} aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'} title={dark ? 'Switch to light mode' : 'Switch to dark mode'}>
     {dark ? <Sun size={17} /> : <Moon size={17} />}<span>{dark ? 'Light mode' : 'Dark mode'}</span>
   </button>
+}
+
+function OnboardingFlow({ onChooseFolder, scan, shortcut }: { onChooseFolder: () => Promise<void>; scan: RecallXScan | null; shortcut: string }) {
+  const [step, setStep] = useState(0)
+  const [complete, setComplete] = useState(() => localStorage.getItem('recallx-onboarding-v1') === 'complete')
+  if (complete) return null
+  const finish = () => { localStorage.setItem('recallx-onboarding-v1', 'complete'); setComplete(true) }
+  const titles = ['Welcome to RecallX', 'A memory built from your folders', 'Private by design', 'Choose what to search', 'AI is optional', 'Indexing stays visible', 'Recall from anywhere', 'You’re ready to begin']
+  const copy = [
+    'Your computer’s second brain. Everything you’ve saved and everything you’ve forgotten, one search away.',
+    'Choose folders, let RecallX index supported files, then search names, extracted text, screenshots and ideas.',
+    'Files stay in their original folders. Extraction and OCR run locally, and the index stays under your user account.',
+    'Start with a folder you trust, such as Documents or a project folder. You can add or exclude folders any time.',
+    'Keyword search works without an AI model. Meaning search and Ask Your Files can be set up later from Search and Privacy Center.',
+    'Watch scan progress here. RecallX can continue indexing in the background, and you can stop a scan whenever you like.',
+    'Open Quick Recall with your configured shortcut. Use arrow keys to move through matches and Enter to open a file.',
+    'Your library is local and under your control. You can review, back up or remove indexed data from Privacy Center.',
+  ]
+  const chooseFolder = async () => { await onChooseFolder(); setStep(5) }
+  return <div className="onboarding-backdrop" role="presentation"><section className="onboarding-dialog" role="dialog" aria-modal="true" aria-labelledby="onboarding-title">
+    <header className="onboarding-header"><Brand /><button type="button" className="onboarding-skip" onClick={finish}>Skip setup</button></header>
+    <div className="onboarding-progress" aria-label={`Step ${step + 1} of 8`}>{titles.map((title,index)=><span key={title} className={index<=step?'complete':''}/>)}</div>
+    <div className="onboarding-content"><div className="onboarding-art" aria-hidden="true"><span className="onboarding-orbit onboarding-orbit-a"/><span className="onboarding-orbit onboarding-orbit-b"/><span className="onboarding-core"><BrandMark /></span><i className="onboarding-node node-one"/><i className="onboarding-node node-two"/><i className="onboarding-node node-three"/></div>
+      <p className="section-kicker">GETTING STARTED · {String(step+1).padStart(2,'0')} / 08</p><h1 id="onboarding-title">{titles[step]}</h1><p className="onboarding-copy">{copy[step]}</p>
+      {step===2 && <div className="onboarding-points"><span><Check size={15}/> No cloud account required</span><span><Check size={15}/> No document text sent to RecallX servers</span><span><Check size={15}/> You can delete the index without deleting originals</span></div>}
+      {step===3 && <button className="primary-button onboarding-choose" onClick={()=>void chooseFolder()}><Folder size={16}/>Choose a folder to index<ArrowRight size={15}/></button>}
+      {step===4 && <div className="onboarding-callout"><Sparkles size={16}/><span>Semantic search downloads a model only when you enable it. Ollama is optional and runs locally.</span></div>}
+      {step===5 && <div className="onboarding-callout"><HardDrive size={16}/><span>{scan ? scan.status==='scanning' || scan.status==='queued' ? `Indexing ${scan.folder_name}: ${scan.files_seen.toLocaleString()} files checked so far.` : scan.status==='complete' ? `${scan.supported_count.toLocaleString()} supported files indexed from ${scan.folder_name}.` : `Latest scan status: ${scan.status}. You can rescan from My folders.` : 'No scan is active. Choose a folder now or continue and add one later.'}</span></div>}
+      {step===6 && <div className="onboarding-shortcut"><Command size={17}/><kbd>{shortcut.replace(/CommandOrControl/g,'Ctrl')}</kbd><span>Change this in Preferences</span></div>}
+      <div className="onboarding-actions">{step>0 && <button type="button" className="clear-filters" onClick={()=>setStep(value=>value-1)}>Back</button>}{step<7 ? <button type="button" className="primary-button compact" onClick={()=>setStep(value=>value+1)}>{step===3?'I’ll add folders later':'Continue'}<ArrowRight size={15}/></button> : <button type="button" className="primary-button compact" onClick={finish}>Open RecallX<ArrowRight size={15}/></button>}</div>
+    </div><footer className="onboarding-footer"><LockKeyhole size={13}/> Your library stays on this device</footer>
+  </section></div>
 }
 
 function PrivacyCenter({ report, models, plugins, ollamaPull, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onRuntimeSettings, onDiagnostics, onInstallPlugin, onRemovePlugin, onRunPluginAction, onPullOllama, onRemoveOllama, onClearModel }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; plugins: RecallXPlugin[]; ollamaPull: RecallXOllamaPull | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onRuntimeSettings: (offlineMode: boolean, processingMode: 'balanced' | 'quiet') => void; onDiagnostics: () => void; onInstallPlugin: () => void; onRemovePlugin: (plugin: RecallXPlugin) => void; onRunPluginAction: (plugin: RecallXPlugin, action: RecallXPlugin['actions'][number]) => void; onPullOllama: () => void; onRemoveOllama: (modelName: string) => void; onClearModel: () => void }) {
@@ -369,7 +401,7 @@ function QuickRecallOverlay() {
   const [quickPreview, setQuickPreview] = useState<{ result: RecallXSearchResult; preview: RecallXFilePreview } | null>(null)
 
   useEffect(() => {
-    document.documentElement.dataset.theme = localStorage.getItem('recallx-theme') === 'dark' ? 'dark' : 'light'
+    document.documentElement.dataset.theme = localStorage.getItem('recallx-theme') !== 'light' ? 'dark' : 'light'
     document.body.classList.add('quick-search-window')
     inputRef.current?.focus()
     const focus = () => { setQuery(''); setResults([]); setSelected(0); setError(''); window.setTimeout(() => inputRef.current?.focus(), 35) }
@@ -481,7 +513,7 @@ function App() {
 
 function MainApp() {
   const [page, setPage] = useState<Page>('home')
-  const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') === 'dark')
+  const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') !== 'light')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [preferences, setPreferences] = useState<RecallXPreferences>({ quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false })
   const [savingPreferences, setSavingPreferences] = useState(false)
@@ -1218,6 +1250,7 @@ function MainApp() {
     {imagePreview && <ScreenshotPreview result={imagePreview.result} imageUrl={imagePreview.url} query={searchSubmittedQuery} onClose={() => setImagePreview(null)} similarResults={similarResults} similarLoading={similarLoading} similarSearched={similarSearched} similarError={similarError} onFindSimilar={() => void findSimilarImages()} onOpenSimilar={result => void openFilePreview(result)} />}
     {filePreview && <UniversalPreview result={filePreview.result} preview={filePreview.preview} query={searchSubmittedQuery} onClose={() => setFilePreview(null)} onCopy={() => void window.recallx?.copyFileText(filePreview.result.file_id)} />}
     {settingsOpen && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}><form className="preferences-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title" onSubmit={event => void saveAppPreferences(event)}><header className="preview-header"><div><p className="section-kicker">MAKE RECALLX YOURS</p><h2 id="preferences-title">Quick Recall preferences</h2><p>Set how you open RecallX and start your workday.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close preferences"><X size={19} /></button></header><div className="preferences-fields"><label className="preferences-shortcut"><span>Global keyboard shortcut</span><input value={preferences.quickSearchShortcut} onChange={event => setPreferences(value => ({ ...value, quickSearchShortcut: event.target.value }))} maxLength={64} placeholder="CommandOrControl+Shift+Space" /><small>Use one to three modifiers, for example Control+Shift+Space.</small></label><label className="preferences-login"><input type="checkbox" checked={preferences.launchAtLogin} onChange={event => setPreferences(value => ({ ...value, launchAtLogin: event.target.checked }))} /><span><strong>Launch RecallX when I sign in</strong><small>RecallX stays in the system tray so Quick Recall is ready.</small></span></label>{preferencesError && <p className="preferences-error" role="alert">{preferencesError}</p>}</div><footer className="preferences-actions"><button className="clear-filters" type="button" onClick={() => setSettingsOpen(false)}>Cancel</button><button className="primary-button compact" type="submit" disabled={savingPreferences}>{savingPreferences ? 'Saving…' : 'Save preferences'}</button></footer></form></div>}
+    <OnboardingFlow onChooseFolder={chooseFolder} scan={scan} shortcut={preferences.quickSearchShortcut} />
   </div>
 }
 

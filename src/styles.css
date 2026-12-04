@@ -563,3 +563,56 @@ body.quick-search-window #root { height:100%; padding:10px }
 .privacy-db-location { color:var(--muted); font-size:9px; overflow-wrap:anywhere; }
 @media(max-width:920px) { .dashboard-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:520px) { .dashboard-grid { grid-template-columns:1fr; } .rediscovery-connection { grid-template-columns:1fr; } .rediscovery-connection>svg { transform:rotate(90deg); } .declutter-bars>div { grid-template-columns:minmax(70px,1fr) minmax(50px,1fr) auto; gap:6px; } .privacy-file-meta { display:none; } .privacy-action-row { align-items:flex-start; flex-direction:column; } }
+
+/* RecallX violet-indigo design tokens and dark-first theme. */
+:root { color-scheme:dark; --page:#09090f; --surface:#11111b; --surface-soft:#181824; --surface-raised:#20202e; --ink:#f5f5fa; --body:#c0c0cf; --muted:#a1a1b5; --line:#282838; --brand:#8b5cf6; --brand-hover:#a982ff; --leaf:#8b5cf6; --leaf-ink:#b69aff; --shadow:0 14px 38px #00000042; background:var(--page); color:var(--ink) }
+:root[data-theme='dark'] { color-scheme:dark; --page:#09090f; --surface:#11111b; --surface-soft:#181824; --surface-raised:#20202e; --ink:#f5f5fa; --body:#c0c0cf; --muted:#a1a1b5; --line:#282838; --brand:#8b5cf6; --brand-hover:#a982ff; --leaf:#8b5cf6; --leaf-ink:#b69aff; --shadow:0 14px 38px #00000042 }
+:root[data-theme='light'] { color-scheme:light; --page:#f7f6fb; --surface:#fff; --surface-soft:#f1eff8; --surface-raised:#e9e5f4; --ink:#211b2e; --body:#514b61; --muted:#6c667b; --line:#e0dbea; --brand:#6940c5; --brand-hover:#5633ad; --leaf:#8b5cf6; --leaf-ink:#6240b3; --shadow:0 10px 32px #26183c12 }
+button:focus-visible,input:focus-visible { outline-color:#8b5cf6 }
+::selection { background:#8b5cf64d; color:var(--ink) }
+.app-shell { background:var(--page); color:var(--ink) }
+.brand-x { color:#a78bfa }
+.brand-glyph { background:#30234b }
+.brand-glyph i,.brand-mark i { background:#b69aff }
+.brand-glyph i:nth-child(4),.brand-mark i:nth-child(4) { background:#22d3ee }
+.workspace-avatar { background:#29213a; color:#c5b4ff }
+.profile-avatar { background:#25213a; color:#b9a3fb }
+.local-indicator,.status-dot { background:#34d399; box-shadow:0 0 0 3px #34d39922 }
+.service-status.offline .status-dot { background:#fbbf24; box-shadow:0 0 0 3px #fbbf2422 }
+.theme-button:hover { border-color:#7558a8 }
+.welcome-hero { background:radial-gradient(ellipse at 78% 40%,#6366f128,transparent 38%),linear-gradient(112deg,#191426,#21183b 58%,#191b31); box-shadow:0 16px 38px #08071072 }
+.welcome-hero:after { background:linear-gradient(90deg,transparent 60%,#8b5cf60a) }
+.step-label { color:#d2c8e8 }.step-dot { background:#8b5cf6; color:#fff }
+.hero-copy>p { color:#d0cede }.hero-privacy { color:#d0cede }.hero-privacy svg { color:#22d3ee }.hero-privacy strong { color:#f5f5fa }.hero-privacy span { color:#b7b4c5 }
+.primary-button { background:#7544e7; color:#fff; box-shadow:0 5px 15px #120d234a }
+.primary-button:hover:not(:disabled) { background:#8155ed }
+.button-caption svg { color:#22d3ee }
+.illustration-glow { background:radial-gradient(ellipse,#8b5cf63c,transparent 69%) }
+.memory-ring { border-color:#bda2ff35 }.ring-front { border-color:#9f88df25 }
+.memory-stone { border-color:#cbb9ff8a; background:radial-gradient(circle at 30% 24%,#e8e0ff 0,#b397ff 13%,#7656bf 36%,#443166 68%,#241a39 100%); box-shadow:inset -14px -17px 24px #130d2185,inset 8px 8px 19px #fff2ff70,0 23px 35px #09071180 }
+.stone-core { border-color:#eee5ff55; background:linear-gradient(145deg,#443265ee,#211a32f2); box-shadow:inset 0 2px 9px #0d091999,0 0 0 5px #d7c3ff0c }
+.stone-light { background:linear-gradient(90deg,#ffffff87,transparent) }
+.floating-folder { border-color:#ffffff35; background:linear-gradient(135deg,#ffffff29,#8b5cf60b); box-shadow:0 8px 19px #0907115c; color:#f5f5fa }
+.folder-back svg { color:#c5a6ff }.folder-front svg { color:#67dff0 }.folder-low svg { color:#a5a9ff }.sparkle { color:#c5a6ff }
+.sidebar { overflow-y:auto; scrollbar-width:thin; scrollbar-color:#454057 transparent }
+.nav-link.active { background:#29213a; color:var(--ink) }.nav-link.active .nav-symbol { color:#b69aff }.nav-link:hover { background:var(--surface-soft) }
+.onboarding-backdrop { position:fixed; inset:0; z-index:30; display:grid; place-items:center; padding:24px; background:#06060bd9; backdrop-filter:blur(12px) }
+.onboarding-dialog { width:min(760px,100%); max-height:min(900px,calc(100vh - 40px)); overflow:auto; border:1px solid #39334d; border-radius:18px; background:#11111b; color:#f5f5fa; box-shadow:0 24px 90px #0008 }
+.onboarding-header { display:flex; align-items:center; justify-content:space-between; padding:19px 23px; border-bottom:1px solid #282838 }.onboarding-header .brand-lockup { color:#f5f5fa }
+.onboarding-skip { border:0; background:transparent; color:#a1a1b5; font-size:12px }.onboarding-skip:hover { color:#f5f5fa }
+.onboarding-progress { display:flex; gap:5px; padding:13px 23px 0 }.onboarding-progress span { height:3px; flex:1; border-radius:9px; background:#282838 }.onboarding-progress span.complete { background:#8b5cf6 }
+.onboarding-content { max-width:570px; margin:auto; padding:14px 26px 27px }
+.onboarding-art { position:relative; height:172px; display:grid; place-items:center; margin-bottom:7px; overflow:hidden }
+.onboarding-orbit { position:absolute; width:215px; height:115px; border:1px solid #8b5cf642; border-radius:50%; transform:rotate(-24deg) }.onboarding-orbit-b { width:145px; height:145px; border-color:#22d3ee30; transform:rotate(26deg) }
+.onboarding-core { width:66px; height:66px; display:grid; place-items:center; border:1px solid #9e79f1a8; border-radius:20px; background:#241b36; transform:rotate(-8deg) }.onboarding-core .brand-mark { width:30px; height:30px }
+.onboarding-node { position:absolute; width:10px; height:10px; border:2px solid #b9a0ff; border-radius:50%; background:#151220 }.onboarding-node.node-one { top:31px; left:calc(50% - 104px) }.onboarding-node.node-two { right:calc(50% - 112px); bottom:35px; border-color:#22d3ee }.onboarding-node.node-three { top:34px; right:calc(50% - 95px); border-color:#6366f1 }
+.onboarding-content .section-kicker { margin:0 0 7px; color:#b69aff; font-size:10px; letter-spacing:1.2px }
+.onboarding-content h1 { margin:0 0 8px; color:#f5f5fa; font-size:clamp(24px,4vw,32px); letter-spacing:-.8px; line-height:1.2 }
+.onboarding-copy { margin:0; color:#c0c0cf; font-size:14px; line-height:1.7 }
+.onboarding-points { display:grid; gap:9px; margin-top:16px }.onboarding-points span { display:flex; align-items:center; gap:8px; color:#c0c0cf; font-size:12px }.onboarding-points svg { color:#34d399 }
+.onboarding-callout { display:flex; align-items:flex-start; gap:10px; margin-top:16px; padding:12px; border:1px solid #39334d; border-radius:9px; background:#181824; color:#c0c0cf; font-size:12px; line-height:1.6 }.onboarding-callout svg { flex:none; color:#b69aff }
+.onboarding-shortcut { display:flex; align-items:center; gap:10px; margin-top:15px; color:#b69aff }.onboarding-shortcut kbd { padding:6px 9px; border:1px solid #39334d; border-radius:6px; background:#181824; color:#f5f5fa; font-size:11px }.onboarding-shortcut span { color:#a1a1b5; font-size:10px }
+.onboarding-choose { margin-top:17px }.onboarding-actions { display:flex; justify-content:flex-end; gap:9px; margin-top:24px; padding-top:16px; border-top:1px solid #282838 }.onboarding-actions .primary-button { margin:0 }
+.onboarding-footer { display:flex; align-items:center; justify-content:center; gap:7px; padding:12px; border-top:1px solid #282838; color:#a1a1b5; font-size:10px }.onboarding-footer svg { color:#22d3ee }
+@media (prefers-reduced-motion:reduce) { *,*::before,*::after { scroll-behavior:auto!important; animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important } }
+@media(max-width:600px) { .onboarding-backdrop { padding:9px }.onboarding-dialog { max-height:calc(100vh - 18px); border-radius:13px }.onboarding-header { padding:14px }.onboarding-content { padding:8px 17px 19px }.onboarding-art { height:132px }.onboarding-progress { padding-inline:14px }.onboarding-copy { font-size:12px } }

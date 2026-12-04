@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-electron/
+dist-website/
 release/
 release-auto-index/
 backend/build/

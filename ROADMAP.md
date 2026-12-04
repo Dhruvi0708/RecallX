@@ -28,9 +28,9 @@ Status reflects the current codebase. Platform-specific release work is marked s
 
 ## 20. Cross-platform support — packages/workflows prepared
 
-**Implemented:** native packaging configuration for Windows x64, Linux x64 (AppImage/DEB), and macOS host architecture (DMG/ZIP); manual native package workflow; package smoke-check script; SHA-256 generation; signed-release workflow; Windows installer can be built unsigned.
+**Implemented:** native packaging configuration and hosted build matrices for Windows x64/ARM64, Linux x64 (AppImage/DEB), and macOS Intel/Apple Silicon (DMG/ZIP); package smoke-check script; SHA-256 generation; tag-triggered release workflow; Windows installer can be built unsigned.
 
-**Remaining:** validate clean installs/upgrades and smoke checks on hosted OS runners; Windows ARM64 and macOS Intel/Apple Silicon package matrix; code-signing and Apple notarization certificates; signed auto-updates; published versioned releases. The current local Windows smoke test cannot run in this environment because Electron itself exits with Windows `0x80000003`, including for the standalone runtime.
+**Remaining:** confirm successful hosted builds and validate clean installs/upgrades on each OS; code-signing and Apple notarization certificates; signed auto-updates; published versioned releases. The current local Windows smoke test cannot run in this environment because Electron itself exits with Windows `0x80000003`, including for the standalone runtime.
 
 ## 21. Automated testing and quality assurance — core checks implemented
 
@@ -40,6 +40,6 @@ Status reflects the current codebase. Platform-specific release work is marked s
 
 ## 22. Open-source launch and documentation — launch materials prepared
 
-**Implemented:** AGPLv3 license, README, architecture, contribution guide, code of conduct, security policy, changelog, roadmap, plugin documentation and sample, brand notes, static landing page, third-party license inventory generator and bundled license texts, GitHub Pages deployment workflow, signed release workflow and checksum generation.
+**Implemented:** AGPLv3 license, README, architecture, contribution guide, code of conduct, security policy, changelog, roadmap, plugin documentation and sample, brand notes, existing GitHub Pages landing page, a separate responsive multi-page Vercel-ready site with simulated demo, release-aware downloads, dynamic sitemap and robots endpoints, deployment/release guides, third-party license inventory generator and bundled license texts, GitHub Pages workflow, desktop release workflow and checksum generation.
 
-**Remaining:** verified screenshots/demos, successful Pages deployment and versioned release publication, community issue labeling and launch. Signed publishing needs repository signing secrets and a version tag matching `package.json`; those credentials are not present in this workspace.
+**Remaining:** verified product screenshots, Vercel project/domain setup and deployment verification, successful hosted Pages deployment and versioned release publication, community issue labeling and launch. Signing needs repository signing secrets and a version tag matching `package.json`; those credentials are not present in this workspace.

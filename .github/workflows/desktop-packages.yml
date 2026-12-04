@@ -13,16 +13,31 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            label: Windows x64
             script: package:win
             artifact: |
               release/RecallX-*-Windows-*.exe
               release/SHA256SUMS.txt
+          - os: windows-11-arm
+            label: Windows ARM64
+            script: package:win-arm64
+            artifact: |
+              release/RecallX-*-Windows-*.exe
+              release/SHA256SUMS.txt
           - os: ubuntu-latest
+            label: Linux x64
             script: package:linux
             artifact: |
               release/RecallX-*-Linux-*
               release/SHA256SUMS.txt
           - os: macos-latest
+            label: macOS Apple Silicon
+            script: package:mac
+            artifact: |
+              release/RecallX-*-macOS-*
+              release/SHA256SUMS.txt
+          - os: macos-15-intel
+            label: macOS Intel
             script: package:mac
             artifact: |
               release/RecallX-*-macOS-*
@@ -41,6 +56,8 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libxcb1 xvfb
       - run: npm ci
+      - name: Test Electron file-opening policy
+        run: node --test electron/file-policy.test.cjs
       - run: python -m venv backend/.venv
       - name: Install backend dependencies (Windows)
         if: runner.os == 'Windows'
@@ -48,10 +65,18 @@ jobs:
       - name: Install backend dependencies (Unix)
         if: runner.os != 'Windows'
         run: backend/.venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
+      - name: Run backend tests (Windows)
+        if: runner.os == 'Windows'
+        working-directory: backend
+        run: .venv/Scripts/python.exe -m pytest -q tests
+      - name: Run backend tests (Unix)
+        if: runner.os != 'Windows'
+        working-directory: backend
+        run: .venv/bin/python -m pytest -q tests
       - name: Build native package
         run: npm run ${{ matrix.script }}
       - uses: actions/upload-artifact@v4
         with:
-          name: RecallX-${{ runner.os }}
+          name: RecallX-${{ matrix.label }}
           path: ${{ matrix.artifact }}
           if-no-files-found: error

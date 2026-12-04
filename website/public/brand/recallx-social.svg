@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#09090F"/>
+  <circle cx="935" cy="275" r="260" fill="#6366F1" fill-opacity=".08"/>
+  <circle cx="920" cy="280" r="185" stroke="#8B5CF6" stroke-opacity=".35"/>
+  <circle cx="920" cy="280" r="125" stroke="#22D3EE" stroke-opacity=".28"/>
+  <g transform="translate(820 180)"><rect width="200" height="200" rx="54" fill="#181824" stroke="#282838"/><path d="M51 51h42v42H51zM107 51h42v42h-42zM51 107h42v42H51z" fill="#8B5CF6"/><path d="M107 107h42v42h-42z" fill="#22D3EE"/><path d="M72 72h56M72 128h56M72 72v56" stroke="#F5F5FA" stroke-opacity=".62" stroke-width="5"/></g>
+  <text x="100" y="255" fill="#F5F5FA" font-family="Inter,Segoe UI,sans-serif" font-size="30" font-weight="600" letter-spacing="7">RECALLX · OPEN SOURCE · LOCAL FIRST</text>
+  <text x="100" y="352" fill="#F5F5FA" font-family="Inter,Segoe UI,sans-serif" font-size="72" font-weight="700" letter-spacing="-3">Your computer’s</text>
+  <text x="100" y="438" fill="#F5F5FA" font-family="Inter,Segoe UI,sans-serif" font-size="72" font-weight="700" letter-spacing="-3">second brain.</text>
+  <text x="104" y="505" fill="#A1A1B5" font-family="Inter,Segoe UI,sans-serif" font-size="24">Everything saved. Everything forgotten. One search away.</text>
+</svg>

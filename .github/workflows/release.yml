@@ -1,10 +1,12 @@
-name: Signed desktop release
+name: Build and publish desktop release
 
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to build (must match package.json, for example v0.2.0)
+        description: Existing version tag matching package.json (for example v0.1.0)
         required: true
         type: string
 
@@ -13,24 +15,46 @@ permissions:
 
 jobs:
   build:
+    name: Build (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: windows-latest
+            label: Windows x64
             script: package:win
-            artifact: release/RecallX-*-Windows-*.exe
+            artifact: |
+              release/RecallX-*-Windows-x64.exe
+              release/SHA256SUMS.txt
+          - os: windows-11-arm
+            label: Windows ARM64
+            script: package:win-arm64
+            artifact: |
+              release/RecallX-*-Windows-arm64.exe
+              release/SHA256SUMS.txt
           - os: ubuntu-latest
+            label: Linux x64
             script: package:linux
-            artifact: release/RecallX-*-Linux-*
+            artifact: |
+              release/RecallX-*-Linux-*
+              release/SHA256SUMS.txt
           - os: macos-latest
+            label: macOS Apple Silicon
             script: package:mac
-            artifact: release/RecallX-*-macOS-*
+            artifact: |
+              release/RecallX-*-macOS-arm64.*
+              release/SHA256SUMS.txt
+          - os: macos-15-intel
+            label: macOS Intel
+            script: package:mac
+            artifact: |
+              release/RecallX-*-macOS-x64.*
+              release/SHA256SUMS.txt
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ inputs.tag || github.ref }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -38,19 +62,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Verify tag and signing configuration
+      - name: Verify release tag matches package version
         shell: bash
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          node -e 'const p=require("./package.json");if(process.env.RELEASE_TAG!==`v${p.version}`)throw Error("Release tag must match package.json version")'
-          test -n "$CSC_LINK" && test -n "$CSC_KEY_PASSWORD"
-          if [ "$RUNNER_OS" = "macOS" ]; then test -n "$APPLE_ID" && test -n "$APPLE_APP_SPECIFIC_PASSWORD" && test -n "$APPLE_TEAM_ID"; fi
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: node -e 'const p=require("./package.json");if(process.env.RELEASE_TAG!==`v${p.version}`)throw Error("Release tag must exactly match package.json version")'
       - name: Install Linux native libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libxcb1 xvfb
@@ -62,7 +78,17 @@ jobs:
       - name: Install backend dependencies (Unix)
         if: runner.os != 'Windows'
         run: backend/.venv/bin/python -m pip install -r backend/requirements.txt -r backend/requirements-build.txt
-      - name: Build signed desktop package
+      - name: Test Electron file-opening policy
+        run: node --test electron/file-policy.test.cjs
+      - name: Run backend tests (Windows)
+        if: runner.os == 'Windows'
+        working-directory: backend
+        run: .venv/Scripts/python.exe -m pytest -q tests
+      - name: Run backend tests (Unix)
+        if: runner.os != 'Windows'
+        working-directory: backend
+        run: .venv/bin/python -m pytest -q tests
+      - name: Build, smoke-test and checksum installer
         run: npm run ${{ matrix.script }}
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -72,7 +98,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ runner.os }}
+          name: release-${{ matrix.label }}
           path: ${{ matrix.artifact }}
           if-no-files-found: error
 
@@ -81,6 +107,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -88,8 +119,15 @@ jobs:
           merge-multiple: true
       - name: Generate combined release checksums
         run: node scripts/write-checksums.cjs release-assets
-      - uses: softprops/action-gh-release@v2
+      - name: Create versioned release after all platform checks pass
+        uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: RecallX ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
+          prerelease: ${{ startsWith(inputs.tag || github.ref_name, 'v0.') || contains(inputs.tag || github.ref_name, '-alpha') || contains(inputs.tag || github.ref_name, '-beta') || contains(inputs.tag || github.ref_name, '-rc') }}
+          body: |
+            RecallX desktop installers and SHA-256 checksums are attached below.
+
+            Windows installers are unsigned unless repository signing credentials were configured for this build. Verify the checksum before installing.
           files: release-assets/**

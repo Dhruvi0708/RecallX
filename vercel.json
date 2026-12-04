@@ -1,0 +1,10 @@
+{
+  "buildCommand": "npm run website:build",
+  "outputDirectory": "dist-website",
+  "rewrites": [
+    { "source": "/api/releases/latest", "destination": "/api/releases/latest.js" },
+    { "source": "/robots.txt", "destination": "/api/robots.js" },
+    { "source": "/sitemap.xml", "destination": "/api/sitemap.js" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ]
+}

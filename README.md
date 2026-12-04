@@ -1,8 +1,10 @@
 # RecallX
 
+![RecallX — Find what you remember](https://raw.githubusercontent.com/Dhruvi0708/RecallX/main/website/public/brand/recallx-social.svg)
+
 RecallX is a local-first desktop app that helps people find information across their files. It combines a versioned SQLite library, FTS5 keyword search, local text extraction, on-device OCR, and optional semantic retrieval.
 
-Product site: [dhruvi0708.github.io/RecallX](https://dhruvi0708.github.io/RecallX/) · [Latest releases](https://github.com/Dhruvi0708/RecallX/releases/latest)
+Product site: [dhruvi0708.github.io/RecallX](https://dhruvi0708.github.io/RecallX/) · [Latest releases](https://github.com/Dhruvi0708/RecallX/releases/latest). The separate multi-page site in `website/` is Vercel-ready; see [DEPLOYMENT.md](DEPLOYMENT.md). No Vercel deployment is claimed until a project is connected and its routes are verified.
 
 ## What works now
 
@@ -45,10 +47,13 @@ The SQLite index is not encrypted separately; access follows the current OS acco
 ## Project docs
 
 - [Development roadmap and implementation status](ROADMAP.md)
+- [Website deployment](DEPLOYMENT.md)
+- [Desktop release and signing](RELEASE_GUIDE.md)
 - [Architecture](ARCHITECTURE.md)
 - [Contributing](CONTRIBUTING.md)
 - [Plugin architecture proposal](plugins/README.md)
 - [Static landing page](docs/index.html)
+- [Premium multi-page site source](website/)
 - [Brand notes](docs/BRAND.md)
 - [Third-party software and model notices](THIRD_PARTY_NOTICES.md)
 
