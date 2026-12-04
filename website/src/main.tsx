@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  ArrowDown, ArrowRight, ArrowUpRight, BookOpen, BrainCircuit, Check, ChevronRight,
+  ArrowRight, ArrowUpRight, BookOpen, BrainCircuit, Check, ChevronRight,
   CircleHelp, Clock3, Command, Download, ExternalLink, FileCode2, FileImage, FileSearch,
   FileStack, FolderKanban, Github, HardDrive, Image, LockKeyhole, Menu, Network,
-  Play, ScanSearch, Search, Shield, Sparkles, Trash2, X,
+  Play, Search, Shield, Sparkles, Trash2, X, Moon, Sun,
 } from 'lucide-react'
+import { AuroraCanvas, MemoryCoreScene, MemoryPlayground } from './immersive'
 import './styles.css'
 
 const repo = 'https://github.com/Dhruvi0708/RecallX'
 const pageLinks = [
-  ['Features', '/features'], ['Demo', '/demo'], ['Roadmap', '/roadmap'], ['Docs', '/docs'],
+  ['Experience', '/#experience'], ['Features', '/features'], ['Playground', '/#playground'], ['Demo', '/demo'], ['Roadmap', '/roadmap'], ['Docs', '/docs'],
 ]
 
 type Release = {
@@ -40,6 +41,7 @@ const tracks = [
 ]
 
 const searchSamples = [
+  { name: 'Blue AI presentation.pptx', type: 'Presentation', folder: 'Projects / Aurora', text: 'A blue presentation about responsible AI and local-first knowledge tools.' },
   { name: 'Quarterly research notes.md', type: 'Markdown', folder: 'Research / 2026', text: 'Notes on local-first search, personal knowledge, and the ideas to revisit.' },
   { name: 'Project Aurora brief.pdf', type: 'PDF', folder: 'Projects / Aurora', text: 'Product direction, milestones, and a proposal for a private desktop workspace.' },
   { name: 'Whiteboard capture.png', type: 'Screenshot', folder: 'Screenshots / Ideas', text: 'Handwritten notes about connected documents and the next prototype.' },
@@ -55,9 +57,13 @@ function Brand() {
 
 function Header({ path }: { path: string }) {
   const [open, setOpen] = useState(false)
+  const [light, setLight] = useState(() => localStorage.getItem('recallx-site-theme') === 'light')
+  const [effects, setEffects] = useState(() => localStorage.getItem('recallx-site-effects') !== 'off')
+  useEffect(() => { document.documentElement.dataset.theme=light?'light':'dark'; localStorage.setItem('recallx-site-theme',light?'light':'dark') },[light])
+  useEffect(() => { document.documentElement.dataset.effects=effects?'on':'off'; localStorage.setItem('recallx-site-effects',effects?'on':'off') },[effects])
   return <header className="site-header"><div className="shell nav-shell"><Brand />
     <nav className="desktop-nav" aria-label="Main navigation">{pageLinks.map(([label, href]) => <a className={path === href ? 'current' : ''} href={href} key={href}>{label}</a>)}</nav>
-    <div className="nav-actions"><a className="nav-github" href={repo} target="_blank" rel="noreferrer"><Github size={16} /> GitHub <ArrowUpRight size={13} /></a><a className="button button-small button-primary" href="/download">Download <ArrowRight size={14} /></a>
+    <div className="nav-actions"><a className="nav-github" href={repo} target="_blank" rel="noreferrer"><Github size={16} /> GitHub <ArrowUpRight size={13} /></a><button className="theme-toggle" aria-label={`Switch to ${light?'dark':'light'} theme`} title={`Switch to ${light?'dark':'light'} theme`} onClick={()=>setLight(v=>!v)}>{light?<Moon size={16}/>:<Sun size={16}/>}</button><button className="theme-toggle effects-toggle" aria-label={`${effects?'Disable':'Enable'} visual effects`} aria-pressed={effects} title={`${effects?'Disable':'Enable'} visual effects`} onClick={()=>{const next=!effects;setEffects(next);window.dispatchEvent(new CustomEvent('recallx-effects',{detail:next}))}}><Sparkles size={15}/></button><a className="button button-small button-primary" href="/download">Download <ArrowRight size={14} /></a>
       <button className="mobile-menu-button" aria-label={open ? 'Close navigation menu' : 'Open navigation menu'} aria-expanded={open} onClick={() => setOpen(value => !value)}>{open ? <X size={19} /> : <Menu size={19} />}</button>
     </div>
   </div>{open && <nav className="mobile-nav" aria-label="Mobile navigation">{pageLinks.map(([label, href]) => <a href={href} key={href} onClick={() => setOpen(false)}>{label}<ChevronRight size={16} /></a>)}<a href="/download" onClick={() => setOpen(false)}>Download RecallX<Download size={16} /></a></nav>}</header>
@@ -70,40 +76,50 @@ function Footer() {
 function Eyebrow({ children }: { children: React.ReactNode }) { return <p className="eyebrow"><span className="eyebrow-dot" />{children}</p> }
 function SectionTitle({ eyebrow, title, text }: { eyebrow?: string; title: string; text?: string }) { return <div className="section-title">{eyebrow && <Eyebrow>{eyebrow}</Eyebrow>}<h2>{title}</h2>{text && <p>{text}</p>}</div> }
 
-function ProductPreview() {
-  return <div className="product-frame" aria-label="Illustrative RecallX interface preview">
-    <div className="product-chrome"><div className="chrome-dots"><i /><i /><i /></div><span>RecallX · Search preview</span><kbd>Ctrl K</kbd></div>
-    <div className="product-body"><aside className="product-side"><RecallMark small /><span className="side-active"><Search size={14} />Search</span><span><HardDrive size={14} />Library</span><span><Image size={14} />Screenshots</span><span><Network size={14} />Knowledge</span><span><Clock3 size={14} />Timeline</span><div className="side-local"><span />Local index</div></aside>
-      <div className="product-content"><div className="preview-label">ILLUSTRATIVE PRODUCT PREVIEW · SAMPLE CONTENT</div><div className="preview-search"><Search size={16} /><span>“that idea about private desktop search”</span><kbd>↵</kbd></div><div className="preview-modes"><span>Hybrid search</span><span>Meaning + keywords</span></div>
-        {searchSamples.map((item, index) => <div className="preview-result" key={item.name}><div className={`result-icon result-${index}`}><FileSearch size={17} /></div><div><strong>{item.name}</strong><small>{item.folder} · {item.type}</small><p>{item.text}</p></div><ArrowUpRight size={14} /></div>)}
-        <div className="preview-footer"><LockKeyhole size={13} /> Matches are searched on this device.</div>
-      </div>
-    </div>
-    <div className="memory-orbit orbit-one"/><div className="memory-orbit orbit-two"/>
-  </div>
+function FeatureMicro({ index }: { index:number }) {
+  const designs=[
+    <div className="micro-search"><Search size={13}/><span>blue presentation</span><kbd>⌘ K</kbd></div>,
+    <div className="micro-meaning"><span>project notes</span><i/><b>≈</b><i/><span>old idea</span></div>,
+    <div className="micro-scan"><FileImage size={23}/><i/><i/><i/></div>,
+    <div className="micro-graph"><i/><i/><i/><i/><b/><b/></div>,
+    <div className="micro-cluster"><FolderKanban size={22}/><span/><span/><span/></div>,
+    <div className="micro-time"><i/><i/><i/><b>2026</b></div>,
+    <div className="micro-answer"><span>Where was that idea?</span><b>[1] Notes.md</b></div>,
+    <div className="micro-versions"><FileStack size={18}/><b>↔</b><FileStack size={18}/></div>,
+    <div className="micro-storage"><span/><span/><span/><b>smart cleanup</b></div>,
+    <div className="micro-rediscover"><Sparkles size={21}/><i/><i/><i/></div>,
+  ]
+  return <div className={`feature-micro feature-micro-${index%designs.length}`} aria-hidden="true">{designs[index%designs.length]}</div>
+}
+
+function RecallSearchMoment() {
+  const [query,setQuery]=useState('blue presentation')
+  const matches=searchSamples.filter(item=>!query||`${item.name} ${item.type} ${item.text}`.toLowerCase().split(/\s+/).some(word=>word.length>3&&query.toLowerCase().includes(word)))
+  return <div className="story-search-moment"><label><Search size={13}/><input aria-label="Try a sample memory search" value={query} onChange={e=>setQuery(e.target.value)}/><kbd>↵</kbd></label><div><FileSearch size={14}/><span><b>{matches[0]?.name||'No matching sample memories'}</b><small>{matches[0]?.folder||'Try “research”, “screenshot” or “private”'}</small></span></div><small className="story-sim-label">SAMPLE-ONLY INTERACTION</small></div>
 }
 
 function HomePage({ release }: { release: Release | null }) {
   const windowsReady = Boolean(release?.available && release.windows?.url)
+  useEffect(()=>{const scenes=[...document.querySelectorAll('.story-scene')];if(!('IntersectionObserver'in window)){scenes.forEach(scene=>scene.classList.add('is-active'));return}const observer=new IntersectionObserver(entries=>entries.forEach(entry=>entry.target.classList.toggle('is-active',entry.isIntersecting)),{threshold:.42});scenes.forEach(scene=>observer.observe(scene));return()=>observer.disconnect()},[])
   return <>
     <main>
-      <section className="shell hero-section"><div className="hero-copy"><Eyebrow>OPEN SOURCE · LOCAL FIRST</Eyebrow><h1>Your computer’s<br /><span>second brain.</span></h1><p className="hero-lead">Everything you've saved. Everything you've forgotten. One search away.</p><p className="hero-detail">RecallX builds a private, searchable memory across the folders you choose—so you can find the files, screenshots and ideas you meant to come back to.</p><div className="hero-actions">
+      <section className="shell hero-section" id="experience"><div className="hero-copy"><Eyebrow>OPEN SOURCE · LOCAL FIRST</Eyebrow><h1>Your computer’s<br /><span>second brain.</span></h1><p className="hero-lead">Everything you've saved. Everything you've forgotten. One search away.</p><p className="hero-detail">RecallX builds a private, searchable memory across the folders you choose—so you can find the files, screenshots and ideas you meant to come back to.</p><div className="hero-actions">
         <a className="button button-primary" href={windowsReady ? release!.windows!.url : '/download'}>{windowsReady ? 'Download for Windows' : 'Explore downloads'}<ArrowRight size={16} /></a>
         <a className="button button-secondary" href="/demo"><Play size={15} /> Explore the demo</a>
         <a className="star-link" href={repo} target="_blank" rel="noreferrer"><Github size={16} /> Star on GitHub <ArrowUpRight size={13} /></a>
       </div><div className="hero-facts"><span><Shield size={14} /> Your files stay local</span><span><Command size={14} /> Quick Recall shortcut</span><span><Sparkles size={14} /> Optional local AI</span></div>
       {release?.available ? <p className="release-note">Latest release: <strong>{release.version}</strong>{release.prerelease ? ' · Pre-release' : ''}</p> : <p className="release-note">Windows x64 installer is shown here only after a release is published.</p>}
-      </div><div className="hero-visual"><div className="visual-orb" aria-hidden="true"><div className="orb-core"><RecallMark /></div><span className="orbit-node node-a"><FileTextIcon /> Notes</span><span className="orbit-node node-b"><Image size={14} /> Screenshots</span><span className="orbit-node node-c"><FolderKanban size={14} /> Projects</span></div><ProductPreview /></div></section>
+      </div><div className="hero-visual"><MemoryCoreScene /></div></section>
       <section className="trust-strip"><div className="shell trust-items"><span><LockKeyhole size={15} /> Local-first by design</span><span><HardDrive size={15} /> No mandatory cloud account</span><span><Github size={15} /> AGPL-3.0 open source</span></div></section>
-      <section className="shell section-block"><SectionTitle eyebrow="YOUR FILES, CONNECTED" title="The things you remember. And the things you almost do." text="Search, explore and revisit a personal library created from the folders you choose."/><div className="feature-grid">{tracks.map(([title, status, text], i) => { const Icon = [Command, Search, Image, Network, FolderKanban, Clock3, BrainCircuit, FileStack, Trash2, Sparkles][i]; return <article className={`feature-card feature-card-${i}`} key={title}><div className="feature-top"><span className="feature-icon"><Icon size={19} /></span><span className={`status-tag ${status === 'Available' ? 'status-available' : ''}`}>{status}</span></div><h3>{title}</h3><p>{text}</p></article> })}</div><a className="text-link" href="/features">Explore all capabilities <ArrowRight size={15} /></a></section>
+      <section className="story-section"><div className="shell"><SectionTitle eyebrow="A JOURNEY THROUGH YOUR DIGITAL MEMORY" title="From scattered files to a world that makes sense." text="Your folders hold more context than their names can show. RecallX helps you reconnect the pieces—on your computer."/><div className="story-steps"><article className="story-scene scene-chaos"><div className="story-art" aria-hidden="true"><span>PDF</span><span>IMG</span><span>TXT</span><span>CODE</span><span>▧</span><span>NOTES</span><i/></div><div><span className="story-index">01 / THE SCATTER</span><h3>“I know I saved it somewhere.”</h3><p>Ideas, screenshots and documents drift across folders and time.</p></div></article><article className="story-scene scene-gather"><div className="story-art" aria-hidden="true"><span>PDF</span><span>IMG</span><span>TXT</span><span>CODE</span><span>▧</span><span>NOTES</span><i/></div><div><span className="story-index">02 / THE RECALL</span><h3>Bring your digital world together.</h3><p>Local indexing connects filenames, extracted text and meaningful clues.</p></div></article><article className="story-scene scene-intelligent"><div className="story-art"><RecallSearchMoment/></div><div><span className="story-index">03 / INTELLIGENT RECALL</span><h3>Search like you remember.</h3><p>Describe a clue in your own words and explore a sample result.</p></div></article><article className="story-scene scene-connect"><div className="story-art" aria-hidden="true"><span>PDF</span><span>IMG</span><span>TXT</span><span>CODE</span><span>▧</span><span>NOTES</span><i/></div><div><span className="story-index">04 / THE CONNECTIONS</span><h3>Your files are more connected than you think.</h3><p>Related projects and topics form a navigable map around your library.</p></div></article><article className="story-scene scene-private"><div className="story-art protected-art" aria-hidden="true"><div><Shield size={30}/><span>ON THIS DEVICE</span></div><i/><b/><b/></div><div><span className="story-index">05 / YOUR PRIVATE UNIVERSE</span><h3>Your memories belong to you.</h3><p>Indexing and search run locally. Choose the folders, keep control of the library.</p></div></article></div></div></section>
+      <section className="shell section-block"><SectionTitle eyebrow="YOUR FILES, CONNECTED" title="The things you remember. And the things you almost do." text="Search, explore and revisit a personal library created from the folders you choose."/><div className="feature-grid">{tracks.map(([title, status, text], i) => { const Icon = [Command, Search, Image, Network, FolderKanban, Clock3, BrainCircuit, FileStack, Trash2, Sparkles][i]; return <article className={`feature-card tilt-card feature-card-${i}`} key={title}><FeatureMicro index={i}/><div className="feature-top"><span className="feature-icon"><Icon size={19} /></span><span className={`status-tag ${status === 'Available' ? 'status-available' : ''}`}>{status}</span></div><h3>{title}</h3><p>{text}</p></article> })}</div><a className="text-link" href="/features">Explore all capabilities <ArrowRight size={15} /></a></section>
+      <MemoryPlayground />
       <section className="privacy-band"><div className="shell privacy-grid"><div><Eyebrow>YOUR DATA NEVER BECOMES OUR PRODUCT</Eyebrow><h2>Search your files.<br /><span>Keep them yours.</span></h2><p>RecallX scans only folders you select. Text extraction, OCR, search and meaning indexes run locally. Optional models download to your device when you enable them.</p><a className="text-link" href="/privacy">Read how privacy works <ArrowRight size={15} /></a></div><div className="privacy-diagram"><div className="diagram-device"><HardDrive size={19} /><strong>Your computer</strong><span>Folders you select</span><span>Local RecallX index</span><span>Optional local models</span></div><div className="diagram-flow"><i/><i/><i/></div><div className="diagram-cloud"><Shield size={20}/><strong>No document cloud</strong><span>RecallX has no document server</span></div></div></div></section>
       <section className="shell section-block how-block"><SectionTitle eyebrow="A PRIVATE MEMORY IN FOUR STEPS" title="Set it up once. Find things naturally."/><div className="how-grid">{[['01','Install RecallX','A desktop app runs on your computer.'],['02','Choose folders','You decide what RecallX can index.'],['03','Let it build your library','Text and OCR indexing stay local.'],['04','Search and rediscover','Find files by words, dates, types or meaning.']].map(([n,title,text])=><article className="how-step" key={n}><span>{n}</span><div><h3>{title}</h3><p>{text}</p></div></article>)}</div></section>
       <section className="shell final-cta"><div><Eyebrow>MAKE YOUR FILES FINDABLE AGAIN</Eyebrow><h2>Your computer’s second brain.</h2><p>Open source, local-first, and designed around your own library.</p></div><a className="button button-primary" href="/download">Check available downloads <ArrowRight size={16}/></a></section>
     </main>
   </>
 }
-
-function FileTextIcon() { return <FileStack size={14} /> }
 
 function FeaturesPage() {
   const entries = [
@@ -112,7 +128,7 @@ function FeaturesPage() {
     ['Universal preview', 'Available', 'Preview extracted document text, code, PDFs, images, and supported audio/video.'],
     ['Privacy Center', 'Available', 'Inspect the local index, manage activity, backups, models, exclusions and diagnostics.'],
   ]
-  return <main className="shell page-main"><PageIntro eyebrow="FEATURES" title="A private memory for the files you already have." text="Here’s what RecallX does today—and what is still being built."/><div className="feature-grid feature-grid-page">{entries.map(([title,status,text], i) => <article className="feature-card" key={`${title}-${i}`}><span className={`status-tag ${status === 'Available' ? 'status-available' : ''}`}>{status}</span><h3>{title}</h3><p>{text}</p></article>)}</div><p className="honesty-note"><LockKeyhole size={16}/> “In progress” means the underlying feature has working parts, with items from the public roadmap still unfinished.</p></main>
+  return <main className="shell page-main"><PageIntro eyebrow="FEATURES" title="A private memory for the files you already have." text="Here’s what RecallX does today—and what is still being built."/><div className="feature-grid feature-grid-page">{entries.map(([title,status,text], i) => <article className="feature-card tilt-card" key={`${title}-${i}`}><FeatureMicro index={i}/><span className={`status-tag ${status === 'Available' ? 'status-available' : ''}`}>{status}</span><h3>{title}</h3><p>{text}</p></article>)}</div><p className="honesty-note"><LockKeyhole size={16}/> “In progress” means the underlying feature has working parts, with items from the public roadmap still unfinished.</p></main>
 }
 
 function DownloadPage({ release, retry }: { release: Release | null; retry: () => void }) {
@@ -210,7 +226,17 @@ function App() {
   else if(path==='/privacy') content=<PrivacyPage/>
   else if(path==='/contribute') content=<ContributePage/>
   else content=<main className="shell page-main"><PageIntro eyebrow="404" title="We couldn’t find that page." text="That RecallX page may have moved. Head back to the product overview."/><a className="button button-primary" href="/">Back to RecallX <ArrowRight size={15}/></a></main>
-  return <div className="site-app"><Header path={path}/>{content}<Footer/></div>
+  useEffect(()=>{
+    const root=document.documentElement; const coarse=matchMedia('(pointer: coarse)').matches; const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+    if(coarse||reduced) return
+    let activeTilt:HTMLElement|null=null
+    const move=(e:PointerEvent)=>{if(e.pointerType==='touch')return;root.style.setProperty('--pointer-x',`${e.clientX}px`);root.style.setProperty('--pointer-y',`${e.clientY}px`);const target=e.target instanceof Element?e.target.closest('a,button,[draggable="true"]'):null;root.classList.toggle('pointer-interactive',Boolean(target));const magnet=target?.closest('.button-primary');if(magnet){const r=magnet.getBoundingClientRect();magnet.setAttribute('style',`--mag-x:${((e.clientX-r.left)/r.width-.5)*6}px;--mag-y:${((e.clientY-r.top)/r.height-.5)*6}px`)}else document.querySelectorAll('.button-primary[style*="--mag-x"]').forEach(el=>el.removeAttribute('style'));const tilt=e.target instanceof Element?e.target.closest<HTMLElement>('.tilt-card'):null;if(activeTilt&&activeTilt!==tilt){activeTilt.style.removeProperty('--tilt-x');activeTilt.style.removeProperty('--tilt-y')}activeTilt=tilt;if(tilt){const r=tilt.getBoundingClientRect();tilt.style.setProperty('--tilt-x',`${((e.clientY-r.top)/r.height-.5)*-5}deg`);tilt.style.setProperty('--tilt-y',`${((e.clientX-r.left)/r.width-.5)*7}deg`);tilt.style.setProperty('--shine-x',`${((e.clientX-r.left)/r.width)*100}%`);tilt.style.setProperty('--shine-y',`${((e.clientY-r.top)/r.height)*100}%`)}}
+    const leave=()=>{root.classList.remove('pointer-interactive');document.querySelectorAll('.button-primary[style*="--mag-x"]').forEach(el=>el.removeAttribute('style'))}
+    const scroll=()=>root.style.setProperty('--scroll-progress',`${scrollY/Math.max(1,document.documentElement.scrollHeight-innerHeight)*100}%`)
+    addEventListener('pointermove',move,{passive:true});addEventListener('pointerleave',leave);addEventListener('scroll',scroll,{passive:true});scroll()
+    return()=>{removeEventListener('pointermove',move);removeEventListener('pointerleave',leave);removeEventListener('scroll',scroll)}
+  },[])
+  return <div className="site-app">{(path==='/'||path==='/demo')&&<AuroraCanvas/>}<div className="cursor-glow" aria-hidden="true"/><div className="scroll-progress" aria-hidden="true"/><Header path={path}/>{content}<Footer/></div>
 }
 
 createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>)

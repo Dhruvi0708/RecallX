@@ -11,7 +11,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "website:dev": "vite --config website/vite.config.ts",
-    "website:build": "vite build --config website/vite.config.ts",
+    "website:build": "tsc --noEmit -p website/tsconfig.json && vite build --config website/vite.config.ts",
     "preview": "vite preview",
     "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"node scripts/start-local-api.cjs\" \"wait-on tcp:5173 tcp:8765 && electron . --dev-server\"",
     "electron:preview": "npm run build && concurrently -k \"node scripts/start-local-api.cjs\" \"wait-on tcp:8765 && electron .\"",
@@ -29,8 +29,10 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@react-three/fiber": "^9.8.2",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "@types/three": "^0.187.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.7.1",
     "concurrently": "^9.1.0",
@@ -38,6 +40,7 @@
     "electron-builder": "^26.18.0",
     "postcss": "^8.5.34",
     "tailwindcss": "~3.4.17",
+    "three": "^0.187.0",
     "typescript": "~5.7.2",
     "vite": "^6.0.5",
     "wait-on": "^8.0.1"
@@ -46,30 +49,71 @@
     "appId": "dev.recallx.desktop",
     "productName": "RecallX",
     "asar": true,
-    "directories": { "output": "release" },
-    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
     "extraResources": [
-      { "from": "backend/dist/recallx-api", "to": "recallx-api", "filter": ["**/*"] },
-      { "from": "assets/recallx-icon.png", "to": "recallx-icon.png" },
-      { "from": "LICENSE", "to": "LICENSE" },
-      { "from": "THIRD_PARTY_NOTICES.md", "to": "THIRD_PARTY_NOTICES.md" },
-      { "from": "release/THIRD_PARTY_LICENSES.csv", "to": "THIRD_PARTY_LICENSES.csv" },
-      { "from": "release/LICENSES", "to": "LICENSES" }
+      {
+        "from": "backend/dist/recallx-api",
+        "to": "recallx-api",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "assets/recallx-icon.png",
+        "to": "recallx-icon.png"
+      },
+      {
+        "from": "LICENSE",
+        "to": "LICENSE"
+      },
+      {
+        "from": "THIRD_PARTY_NOTICES.md",
+        "to": "THIRD_PARTY_NOTICES.md"
+      },
+      {
+        "from": "release/THIRD_PARTY_LICENSES.csv",
+        "to": "THIRD_PARTY_LICENSES.csv"
+      },
+      {
+        "from": "release/LICENSES",
+        "to": "LICENSES"
+      }
     ],
     "win": {
       "icon": "assets/recallx.ico",
-      "target": [{ "target": "nsis", "arch": ["x64", "arm64"] }],
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
       "artifactName": "RecallX-${version}-Windows-${arch}.${ext}"
     },
     "mac": {
       "icon": "assets/recallx.icns",
-      "target": ["dmg", "zip"],
+      "target": [
+        "dmg",
+        "zip"
+      ],
       "category": "public.app-category.productivity",
       "artifactName": "RecallX-${version}-macOS-${arch}.${ext}"
     },
     "linux": {
       "icon": "assets/recallx-icon.png",
-      "target": ["AppImage", "deb"],
+      "target": [
+        "AppImage",
+        "deb"
+      ],
       "category": "Utility",
       "artifactName": "RecallX-${version}-Linux-${arch}.${ext}"
     },
