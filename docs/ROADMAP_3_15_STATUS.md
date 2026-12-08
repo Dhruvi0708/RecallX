@@ -1,84 +1,100 @@
-# RecallX roadmap status: features 3–15
+# RecallX roadmap status: features 1–15
 
 Status after the December 8, 2026 implementation pass. “Partial” means the user-facing foundation exists, while one or more roadmap capabilities are still missing.
 
+## 1. Automatic file indexing — substantially implemented
+
+**Working:** user-selected folder scans, hash-verified unchanged-file extraction reuse on rescans, local indexing, automatic create/modify/delete/move watching, supported text/OCR extraction, `.recallxignore` resync, bounded scan batches, progress/errors, interrupted-scan recovery, and local persistence. Unreadable subfolders and files retain their last committed indexed data instead of being mistaken for deletions.
+
+**Remaining:** Windows live indexing and failure recovery still need manual validation across large, network, and removable drives; unsupported legacy formats and oversized files are skipped or only partially extracted. See `docs/WINDOWS_MANUAL_TEST_GUIDE.md`.
+
+## 2. Quick Recall — substantially implemented
+
+**Working:** configurable global shortcut with conflict-safe replacement and startup fallback, separate quick-search window, keyboard navigation, recent searches/files, preview, open/reveal, copy path/text, immediate local keyword search, and optional semantic/hybrid result upgrade when semantic indexing is ready.
+
+**Remaining:** native shortcut ownership, window focus/lifecycle, and file actions require manual Windows verification; richer conversational retrieval and thumbnails depend on main-app indexed capabilities.
+
 ## 3. Advanced search engine — substantially implemented
 
-**Working:** typo-tolerant search, suggestions and history, highlighted snippets, page/paragraph references, date/type/size/extension filters, Boolean and phrase search, selected-file search, hybrid ranking, match explanations, relevance feedback, and bounded SQLite/FTS search.
+**Working:** typo-tolerant search, suggestions and history, highlighted snippets, page/paragraph references, date/type/size/extension filters, Boolean and phrase search, selected-file search, hybrid ranking, match explanations, relevance feedback, bounded SQLite/FTS search, and a bounded backend result cache (3-second TTL, 128 entries) invalidated after committed index and feedback changes. The duplicate renderer cache was removed so it cannot mask those invalidations.
 
-**Remaining:** a dedicated search-result cache and broader performance profiling. Search cache behavior is not claimed.
+**Working:** the backend search-result cache is now cleared after committed full-scan, watcher upsert/delete, indexed-file/folder deletion, library reset, and database restore operations.
+
+**Remaining:** the included synthetic and disk-scan benchmarks are local measurements, not representative of personal libraries; continue validating less-common metadata mutation/UI paths and on-device search relevance.
 
 ## 4. Memory Search — partial
 
-**Working:** natural-language date, folder, category, size, and extension filters; hybrid keyword/meaning retrieval; interpreted filter chips; evidence snippets and match explanations; query suggestions when available.
+**Working:** natural-language date, folder, category, size, extension, and remembered broad image-color filters; hybrid keyword/meaning retrieval; conversational approximate-memory phrasing; interpreted filter chips; evidence snippets and match explanations; and nearby-term suggestions after empty searches. Image colors are classified locally during indexing.
 
-**Remaining:** robust vague/incomplete query interpretation, visual color/layout clues, visual/metadata fusion in one ranking pipeline, and stronger alternative-query guidance.
+**Remaining:** robust interpretation of highly vague or incomplete memories, layout/object recognition, and visual/metadata fusion in one ranking pipeline. Color buckets are coarse dominant-color estimates rather than semantic image understanding; existing libraries must be rescanned to populate the new color metadata.
 
 ## 5. Universal file preview — substantially implemented
 
-**Working:** PDF page preview, Office/spreadsheet extracted text, CSV/table data, code and Markdown text, image zoom and OCR overlays, audio/video playback, matching page/paragraph references, copy text, and Quick Recall preview actions.
+**Working:** PDF page preview, labeled PowerPoint slide and Excel sheet extraction, CSV/XLSX table preview, syntax-colored source text, Markdown rendering, image zoom and OCR overlays, audio/video playback, match highlighting with automatic scroll-to-match and page/slide/sheet navigation, copy text, and Quick Recall preview actions.
 
-**Remaining:** syntax-highlighted source preview, rendered DOCX/PPTX/XLSX fidelity, and exact source-position navigation across every format.
+**Remaining:** faithful rendered DOCX/PPTX/XLSX layouts, complete language-aware syntax highlighting, and exact source-position navigation in formats without page/slide/sheet extraction (including DOCX).
 
-## 6. Screenshot Intelligence — partial
+## 6. Screenshot Intelligence — substantially implemented
 
-**Working:** local OCR, screenshot category heuristics, topic extraction, URL/code/table-like extraction, screenshot text search, perceptual image similarity, and OCR-region preview.
+**Working:** local OCR, screenshot category heuristics, topic extraction, URL/code/table-like extraction, screenshot text search, perceptual image similarity, local dominant-color indexing, OCR-region preview, and editable on-device screenshot collections using saved pins and tags.
 
-**Remaining:** a bundled local caption model, visual semantic embeddings, object/meaning search, dominant-color search, and editable screenshot collections. Current visual similarity is structural perceptual hashing, not image understanding.
+**Remaining:** a bundled local caption model, visual semantic embeddings, and object/meaning search. Current visual similarity is structural perceptual hashing and broad color classification, not image understanding.
 
-## 7. Personal Knowledge Graph — partial
+## 7. Personal Knowledge Graph — substantially implemented
 
-**Working:** local topic extraction, related-file edges, a graph view, file-type color coding, edge-strength display, connection explanations, folder/topic filters, zoom, node opening, and JSON export.
+**Working:** local topic extraction, related-file edges, a graph view, file-type color coding, edge-strength display, connection explanations, folder/topic/date filters, zoom, pointer pan, node opening, and JSON export.
 
-**Remaining:** pointer pan, date filters, semantic entity relationships, and stronger automatic clustering.
+**Remaining:** entity-level relationship extraction and stronger automatic clustering. Edges currently use shared text topics and folder context.
 
-## 8. Automatic Project Discovery — partial
+## 8. Automatic Project Discovery — substantially implemented
 
-**Working:** local folder-based project suggestions with topic summaries, recent files, and activity dates.
+**Working:** local folder-based and cross-folder topic clusters with summaries, recent-file ordering, and activity dates; saved workspaces with editable names, file membership, pinning, merge/split controls, and Markdown summary export are stored on this device.
 
-**Remaining:** semantic clustering across folders, saved virtual workspaces, editable membership, merge/split, pinning, project-specific activity, new-file membership updates, and summary export.
+**Remaining:** richer model-based semantic clustering, a dedicated per-project activity stream, and automatic inclusion of newly indexed project files. Merge/split and summary export operate on indexed project files available in the current discovery view. Cross-folder clusters use local topic overlap.
 
-## 9. Memory Time Machine — partial
+## 9. Memory Time Machine — substantially implemented
 
-**Working:** observed local file changes, session grouping, a six-month activity heatmap, retention and opt-out controls, session search, and opening an indexed file from a prior session.
+**Working:** observed local file changes with created/modified/deleted counts, session grouping, daily/weekly/monthly activity views, a six-month heatmap, retention and opt-out controls, session search, concise activity summaries, and reopening indexed files from a selected activity period.
 
-**Remaining:** daily/weekly/monthly session views, project reconstruction for a selected date, optional work summaries, and reopening an entire session. Historical events are only available from when tracking was enabled.
+**Remaining:** reconstructing a full project state as it existed on a selected date. Reopening a period is limited to up to 40 still-indexed files; historical data only exists from when tracking was enabled.
 
-## 10. Document Version Intelligence — partial
+## 10. Document Version Intelligence — substantially implemented
 
-**Working:** content-hash exact duplicates, near-duplicate text candidates, latest-modified labeling, side-by-side text comparison, diff highlights, and image-similarity lookup.
+**Working:** content-hash exact duplicates (including differently named copies), near-duplicate text candidates, modified-date timelines, latest-modified labeling, side-by-side text comparison, diff highlights, near-duplicate screenshot lookup, and saved manual version groups.
 
-**Remaining:** saved/manual version groups, dedicated version timelines, renamed-copy detection, and a near-duplicate screenshot dashboard.
+**Remaining:** rename history linking a file before and after it was moved/renamed when its content changes, and a richer multi-version timeline view. Similar screenshot matching compares perceptual layout, not image meaning.
 
 ## 11. Digital Declutter — substantially implemented
 
-**Working:** duplicate groups, large and old-download candidates, storage by folder/type, safe recommendations, and confirmed Recycle Bin moves through the Windows desktop app.
+**Working:** exact duplicate groups, strongly similar text recommendations, large and old-download candidates, storage by folder/type, estimated reclaimable space from exact copies, confirmed Recycle Bin moves, and local cleanup history with a shortcut to restore items in the Windows Recycle Bin.
 
-**Remaining:** recoverable-space estimates, redundant-document recommendations, cleanup history/restore workflow, and broader protected-folder audits.
+**Working:** sensitive-looking indexed paths are now called out for review and excluded from cleanup actions.
+
+**Remaining:** Recycle Bin restoration is completed in Windows Explorer and then acknowledged in RecallX; cleanup history is local to this app profile. Reclaimable bytes count indexed exact duplicates only.
 
 ## 12. Memory Rediscovery — substantially implemented
 
-**Working:** forgotten documents, old-to-recent topic connections, On This Day cards, pinning, persistent local dismissals, and a pause/resume control.
+**Working:** forgotten documents, old-to-recent topic connections, On This Day cards, pinning, persistent local dismissals, pause/resume, and weekly file picks ranked partly by activity and topics from pinned memories.
 
-**Remaining:** recommendation ranking personalized from dismiss/save feedback, active-project resource suggestions, weekly cards, and in-search recommendations.
+**Remaining:** recommendation ranking remains based on local text overlap rather than a learned model. Dismissed items stay hidden locally; save feedback influences weekly picks through pinned tags and notes.
 
-## 13. Ask Your Files — partial
+## 13. Ask Your Files — substantially implemented
 
-**Working:** streamed local Ollama answers, multi-turn context within the active panel, source passages/citations, local model diagnostics/management, document comparison, and Markdown export.
+**Working:** streamed local Ollama answers, multiple named local chat sessions (up to 50 sessions and 100 turns each), explicit all/folder/selected-file scope, source passages and clickable preview citations, local model diagnostics/management, document comparison, Markdown export, and locally saved answer notes with checklist extraction.
 
-**Remaining:** persistent chat history, explicit project/folder question scope and selected-file scope, structured notes/action extraction, exact clickable source locations, optional local reranking, and a complete setup wizard. Conversations are not saved across app restarts.
+**Remaining:** full saved-note editing and a guided installation wizard for Ollama. Scope is folder or selected files rather than a saved project object. Local hybrid retrieval is available when its model is indexed.
 
 ## 14. Additional content support — partial
 
-**Working:** bounded ZIP/EPUB text extraction, JSON/XML/source text indexing, PDF/image OCR, and audio/video playback.
+**Working:** bounded ZIP/EPUB extraction, JSON/XML/source indexing, PDF/image OCR, audio/video playback, local OCR of sampled video frames with timestamp search, exported browser bookmark HTML extraction, and local `.eml` / `.mbox` email text extraction (attachments are skipped).
 
-**Remaining:** legacy binary DOC/PPT/XLS extraction, local Whisper transcription and timestamp search, video-frame visual search, multilingual model evaluation, browser imports, and local email archive import.
+**Remaining:** legacy binary DOC/PPT/XLS extraction, local speech transcription, visual similarity across video frames, multilingual model evaluation, and managed browser-bookmark/email import flows. Current browser and email support indexes exported files from a folder the user chooses.
 
 ## 15. Dashboard and user experience — substantially implemented
 
-**Working:** redesigned dashboard, recent/pinned library views, tags and notes, list/grid results, filters, command palette, onboarding, empty/error/progress states, keyboard and screen-reader labels, responsive layouts, dark/light themes, and the new native folder drag-and-drop flow.
+**Working:** redesigned dashboard, recent/pinned library views, tags and notes, list/grid results, filters, command palette, onboarding, empty/error/progress states, keyboard and screen-reader labels, responsive layouts, dark/light themes, native folder drag-and-drop, customizable accent colors, an interactive fictional sample library, and OS-generated thumbnails in grid search.
 
-**Remaining:** customizable accent colors, a guided sample library, and generated thumbnails for broader file types.
+**Remaining:** generated thumbnails depend on installed Windows file preview handlers and may fall back to type icons. The sample library is an interactive sandbox with fictional sample records; it does not add files to or search the user’s real index.
 
 ## Changes completed in this pass
 
@@ -86,7 +102,14 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 - Added search across observed sessions and an action to reopen an indexed file from a prior session.
 - Added local persistent save/dismiss controls and pause/resume for rediscovery recommendations.
 - Kept the earlier local streaming Ask Your Files implementation in the current desktop build.
+- Added saved/tagged screenshot collections, date filtering and pointer panning for the knowledge graph, cross-folder topic clusters, and editable saved workspaces with pin/merge/split and Markdown export.
+- Added daily/weekly/monthly activity grouping, event summaries, and a confirmed reopen action for indexed session files.
+- Added near-duplicate screenshot candidates and on-device saved version groups to version discovery.
+- Added exact-copy reclaimable-space estimates, redundant-document suggestions, cleanup history, and a Windows Recycle Bin restore handoff.
+- Added weekly rediscovery picks influenced by saved topics and larger persistent local Ask Your Files context, scoped answers, clickable source previews, and saved answer notes.
+- Added bookmark-export HTML and `.eml` / `.mbox` content extraction, customizable accent colors, and an interactive sample-library sandbox.
+- Added OCR sampling for video frames with timestamped search references, related-memory/project suggestions after empty searches, named local Ask Your Files sessions, sensitive-path review, and generated thumbnails in grid search.
 
 ## Overall status
 
-Features 3–15 are **not fully complete**. Core search, preview, indexing-backed discovery, and several UX flows work; the remaining items above require additional implementation. In particular, vision understanding, transcription, persistent project/chat models, and external-data importers are not delivered by this release.
+Features 1–15 are **not fully complete**. Core indexing, local search, preview, and discovery work; remaining larger items include image-meaning models, speech transcription, richer project history, legacy Office extraction, and managed external-data importers.

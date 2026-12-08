@@ -1,0 +1,81 @@
+# RecallX Milestone 1 Windows Manual Test Guide
+
+Run these checks on the Windows laptop that will run RecallX. Automated backend and renderer tests do not verify native shortcut ownership, Explorer actions, removable/network filesystem notifications, or the packaged installer. Use a temporary test library with synthetic files only.
+
+## 1. Install and launch
+
+1. From the project root, run `npm run package:win` on a Windows x64 machine.
+2. Confirm the command finishes with an NSIS installer and checksum in `release/`.
+3. Run `RecallX-0.1.0-Windows-x64.exe`, install for the current user, then launch RecallX from the Start menu.
+4. Confirm the app window opens, the local API shows healthy in Preferences, and no startup error appears.
+5. In Task Manager, note RecallX CPU and memory after it has been idle for 60 seconds. Record Windows build, CPU, RAM, and whether Windows Defender or other scanning is active.
+
+**Expected:** the installed app opens with the current UI, health is available, and idle CPU settles close to zero. **Failure:** installer cannot launch, health remains unavailable, repeated CPU activity continues while idle, or the app exits. Check `%LOCALAPPDATA%\RecallX\logs` and `%LOCALAPPDATA%\RecallX` for local application data; redact private paths before sharing logs.
+
+## 2. Build a disposable indexing fixture
+
+1. Create `%USERPROFILE%\Documents\RecallX-M1-Test\alpha` and `beta`.
+2. Create at least 20 `.txt` or `.md` files with unique phrases, including `violet-cascade-731`, and several nested folders.
+3. Add one unsupported `.exe` placeholder containing plain text (do not execute it), one empty supported text file, and one filename with spaces and non-ASCII characters.
+4. Add `.recallxignore` with `beta/` and `*.tmp`; create a matching file under `beta` and a `.tmp` file.
+5. Add the parent fixture folder in RecallX and wait for indexing to finish.
+
+**Expected:** supported files appear once, unsupported files are counted but not indexed, ignored files stay absent, progress reaches complete, and `violet-cascade-731` is searchable. Check scan summary counts against the fixture. **Failure:** ignored data becomes searchable, progress remains stuck, files are duplicated, or indexing reports completion while fixture files are missing. Restart RecallX and inspect scan state again.
+
+## 3. Incremental changes and recovery
+
+1. Search for `violet-cascade-731` and note its result.
+2. Edit that file to replace the phrase with `cobalt-orbit-842`; save and wait up to 10 seconds.
+3. Create a new file containing `new-file-event-193`; wait and search for it.
+4. Rename the edited file, then move it from `alpha` to `beta`; verify the old entry disappears and the new indexed location follows the ignore rule.
+5. Delete the new file and verify it disappears from results.
+6. Change `.recallxignore` to remove `beta/`, then add a new file under beta; confirm it becomes searchable. Add `beta/` again and confirm the content is removed.
+7. Close RecallX during a scan, add another file, relaunch, and wait for watcher reconciliation. Confirm there is one current result and no abandoned partial record.
+8. If available, briefly deny read permission to a nested folder or hold a supported file open with an application that blocks reads. Scan again, restore access, and verify inaccessible content does not erase the prior committed result. Then save/close the file and confirm a later watcher retry updates it.
+
+**Expected:** create/modify/delete/rename/move and ignore-file changes converge without duplicate results; restarting leaves a consistent index; a transient unreadable item does not destroy its last good indexed content. **Failure:** stale search results persist after 10 seconds and restart, a moved/renamed file appears twice, or a scan removes an inaccessible subtree. Check the folder watch toggle, file permissions, ignore pattern path separators, and local data directory before retrying.
+
+## 4. Search behavior
+
+Use synthetic fixture files and check:
+
+1. Keyword query `cobalt-orbit-842` returns the changed file with the matching text highlighted and a usable source path.
+2. Phrase query `"quarterly budget review"` finds a document containing those consecutive words; a document containing the words separately should not match the phrase.
+3. Boolean `alpha AND beta`, `alpha OR beta`, and `alpha NOT beta` produce the expected subsets. If the UI offers no explicit Boolean syntax help, record the exact query and observed output.
+4. Deliberately misspell a known term and confirm typo assistance/relevant results are offered.
+5. Combine file type/category and date or size filters, then add a folder scope. Confirm all constraints narrow results together and clearing one constraint restores only that dimension.
+6. Open a result preview, follow its source reference, and use any available relevant/not relevant feedback action. Repeat the query and confirm feedback is retained or affects ordering as designed.
+7. Modify or remove a matching file and immediately repeat the exact query; the old result must not remain from cache.
+
+**Expected:** exact phrase and Boolean behavior, combined scope/filter behavior, readable snippets and source references, and no stale result after an index mutation. **Failure:** query syntax produces a server error, a result violates an active filter, an inaccessible source opens silently as another file, or feedback disappears after restart. Capture the query, filter state, and anonymized result names.
+
+## 5. Quick Recall and native actions
+
+1. Open Preferences and set a global shortcut that is not in use; save it and verify the window opens with that key combination from another application.
+2. Set a shortcut currently registered by another application, if available. Confirm RecallX reports the conflict and the previously working RecallX shortcut continues to open the window.
+3. In Quick Recall, use only the keyboard to focus the search box, enter a known keyword, move through results, open a preview, and dismiss/close the window. Repeat using semantic wording if semantic indexing is available; test a keyword query while it is unavailable to verify fallback.
+4. Use open, reveal in Explorer, and copy path actions on a harmless fixture file. Confirm each action targets the selected result.
+5. Open and dismiss Quick Recall 20 times. Check Task Manager after the last close and after 60 idle seconds for windows/processes accumulating or CPU remaining high.
+6. Quit and restart RecallX; confirm the saved shortcut remains usable.
+
+**Expected:** shortcut conflict does not silently disable the previous shortcut; keyboard focus and selection are visible; preview and file actions act on the selected result; repeated opens/closes do not accumulate windows. **Failure:** shortcut opens multiple apps, focus becomes trapped, opening/revealing targets a different file, or closing Quick Recall leaves persistent high CPU/memory growth. Check Windows Settings/PowerToys/other launcher shortcut conflicts and RecallX Preferences.
+
+## 6. Large, network, and removable libraries
+
+1. For a large-library check, generate a disposable tree with at least 10,000 small text documents. Record scan time, file count, errors, process RSS/working set before and at peak, and a representative search latency.
+2. Run the same check against a removable USB drive. Eject only after stopping the scan and pausing/stopping its watch. Reconnect and confirm the folder recovers without duplicate rows.
+3. If available, use a mapped network share with a disposable test tree. Index, disconnect the share, restart RecallX, reconnect it, and confirm the app remains responsive and reconciles when the path returns.
+4. Do not use production or personal libraries for stress testing. Remove the temporary indexed folders through RecallX after recording results.
+
+**Expected:** the app stays responsive, does not delete unseen content merely because a share is offline, and reconciles after reconnect. **Failure:** repeated full scans occur while offline, the UI freezes, or duplicate rows appear after reconnect. Record filesystem type, connection type, error counts, and timings; watcher behavior differs across SMB, USB, FAT/exFAT, and NTFS.
+
+## Result template
+
+- Date / RecallX version / Windows build:
+- CPU / RAM / filesystem:
+- Installer and launch: Pass / Fail (notes):
+- Indexing, rescan and interrupted recovery: Pass / Fail (counts/time):
+- Search and cache freshness: Pass / Fail (queries):
+- Quick Recall and native actions: Pass / Fail (notes):
+- Large library / USB / network share: Pass / Fail / Not available (sizes, time, RSS):
+- Logs or screenshots (redacted):
