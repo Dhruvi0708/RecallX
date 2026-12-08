@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 import math
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 
 _ENTITY_PATTERNS = (
@@ -15,7 +16,19 @@ _ENTITY_PATTERNS = (
     re.compile(r"\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b"),
     re.compile(r"\b[A-Z][a-z][\w'-]*(?:\s+(?:[A-Z][a-z][\w'-]*|of|and|the)){1,3}\b"),
 )
-_ENTITY_STOP = {"The New", "The Old", "The File", "The Document", "This Week", "United States of America"}
+_ENTITY_STOP = {"The New", "The Old", "The File", "The Document", "This Week", "Project Status", "Release Notes", "User Guide"}
+
+
+def _entity_key(label: str) -> str:
+    value = label.strip().rstrip("/")
+    if "@" in value and not value.lower().startswith(("http://", "https://")):
+        return "email:" + value.casefold()
+    if value.casefold().startswith(("http://", "https://", "www.")):
+        parsed = urlsplit(value if "://" in value else "//" + value)
+        host = (parsed.hostname or "").casefold().removeprefix("www.")
+        path = parsed.path.rstrip("/")
+        return f"url:{host}{path.casefold()}"
+    return "name:" + re.sub(r"\s+", " ", value).casefold()
 
 
 def extract_entities(value: str, limit: int = 24) -> list[str]:
@@ -26,7 +39,7 @@ def extract_entities(value: str, limit: int = 24) -> list[str]:
             label = raw.rstrip(".,;:!?)]}").strip()
             if len(label) < 3 or label in _ENTITY_STOP:
                 continue
-            normalized = re.sub(r"\s+", " ", label).casefold()
+            normalized = _entity_key(label)
             if normalized not in matches:
                 matches[normalized] = label
     return sorted(matches.values(), key=lambda item: (item.casefold(), item))[:max(1, min(limit, 50))]
@@ -44,13 +57,15 @@ def build_knowledge_graph(files: list[dict[str, Any]], *, max_nodes: int = 350, 
         entity_labels = extract_entities(f"{item.get('name', '')}\n{item.get('text', '')}")
         entities = set(entity_labels)
         terms_by_file.append(topics)
-        entities_by_file.append({entity.casefold() for entity in entities})
-        entity_labels_by_file.append({entity.casefold(): entity for entity in entity_labels})
+        entities_by_file.append({_entity_key(entity) for entity in entities})
+        entity_labels_by_file.append({_entity_key(entity): entity for entity in entity_labels})
         nodes.append({key: item[key] for key in ("file_id", "folder_id", "folder_name", "name", "relative_path", "category", "modified_at") if key in item})
         nodes[-1]["topics"] = sorted(topics)[:6]
         nodes[-1]["entities"] = sorted(entities, key=lambda item: (item.casefold(), item))[:10]
 
     postings: dict[str, list[int]] = defaultdict(list)
+    topic_document_frequency: Counter[str] = Counter(term for topics in terms_by_file for term in topics)
+    topic_weights = {term: math.log(1 + (len(selected) + 1) / (frequency + 1)) for term, frequency in topic_document_frequency.items()}
     for index, (topics, entities) in enumerate(zip(terms_by_file, entities_by_file)):
         for key in (f"t:{term}" for term in topics):
             postings[key].append(index)
@@ -76,12 +91,13 @@ def build_knowledge_graph(files: list[dict[str, Any]], *, max_nodes: int = 350, 
         same_folder = left_file.get("folder_id") == right_file.get("folder_id")
         if not shared_entities and not shared_topics:
             continue
-        topic_denominator = max(1, len(terms_by_file[left] | terms_by_file[right]))
-        topic_similarity = len(shared_topics) / topic_denominator
+        topic_union = terms_by_file[left] | terms_by_file[right]
+        topic_denominator = sum(topic_weights.get(term, 0.0) for term in topic_union)
+        topic_similarity = sum(topic_weights.get(term, 0.0) for term in shared_topics) / max(1e-9, topic_denominator)
         entity_denominator = math.sqrt(max(1, len(entities_by_file[left]) * len(entities_by_file[right])))
         entity_similarity = len(shared_entities) / entity_denominator
         confidence = min(0.99, 0.12 + 0.68 * entity_similarity + 0.28 * topic_similarity + (0.04 if same_folder else 0))
-        if not shared_entities and topic_similarity < 0.12:
+        if not shared_entities and topic_similarity < 0.14:
             continue
         reasons = [*(f"Both mention {label}" for label in shared_entities[:3]), *(f"Shared topic: {term}" for term in shared_topics[:3])]
         if same_folder:

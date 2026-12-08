@@ -23,9 +23,13 @@ def test_cross_folder_project_identity_survives_membership_growth(monkeypatch):
         _project_file(3, "folder-c", "Folder C"),
     ]
     monkeypatch.setattr(main, "explore_files", lambda _limit: list(fixtures))
+    monkeypatch.setattr(main, "activity_timeline", lambda _limit: [])
     original = next(project for project in main.discover_projects() if project["folder_name"] == "3 folders")
     fixtures.append(_project_file(4, "folder-a", "Folder A"))
     refreshed = next(project for project in main.discover_projects() if project["folder_name"] == "3 folders")
+    fixtures[2] = _project_file(3, "folder-d", "Folder D")
+    moved = next(project for project in main.discover_projects() if project["file_count"] == 4)
 
     assert refreshed["id"] == original["id"]
     assert refreshed["file_count"] == original["file_count"] + 1
+    assert moved["id"] == original["id"]

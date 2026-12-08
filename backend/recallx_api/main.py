@@ -195,6 +195,9 @@ _visual_jobs: dict[str, dict[str, object]] = {}
 _visual_jobs_lock = threading.Lock()
 _transcription_jobs: dict[str, dict[str, object]] = {}
 _transcription_jobs_lock = threading.Lock()
+_graph_cache_lock = threading.RLock()
+_graph_cache_signature: tuple[tuple[object, ...], ...] | None = None
+_graph_cache_payload: dict[str, object] | None = None
 
 
 def _model_job_public(job: dict[str, object]) -> dict[str, object]:
@@ -976,7 +979,18 @@ def discover_screenshots() -> dict[str, object]:
 
 @app.get("/api/discover/graph", tags=["knowledge graph"])
 def discover_graph() -> dict[str, object]:
-    graph = build_knowledge_graph(explore_files(1600), max_nodes=350, max_edges=1200)
+    global _graph_cache_signature, _graph_cache_payload
+    files = explore_files(1600)
+    graph_files = [item for item in files if str(item.get("text", "")).strip() or item.get("category") == "Image"][:350]
+    signature = tuple((
+        item.get("file_id"), item.get("content_hash"), item.get("modified_at"), item.get("name"),
+        item.get("relative_path"), hashlib.sha256(str(item.get("text", "")).encode("utf-8", errors="replace")).hexdigest(),
+    ) for item in graph_files)
+    with _graph_cache_lock:
+        if _graph_cache_signature != signature or _graph_cache_payload is None:
+            _graph_cache_payload = build_knowledge_graph(graph_files, max_nodes=350, max_edges=1200)
+            _graph_cache_signature = signature
+        graph = _graph_cache_payload
     return {**graph, "generated_at": datetime.now(timezone.utc).isoformat(), "evidence_policy": "Edges require shared named entities or topic evidence; same-folder context is labeled separately."}
 
 
@@ -1002,7 +1016,7 @@ def discover_projects() -> list[dict[str, object]]:
             "summary": ", ".join(term for term, _ in vocabulary.most_common(6)) or "Related files in one workspace folder",
             "file_count": len(members), "updated_at": max(str(item["modified_at"]) for item in members),
             "topics": [term for term, _ in vocabulary.most_common(5)],
-            "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
+            "files": [{key: item[key] for key in ("file_id", "folder_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
         })
     # Add cross-folder topic clusters. Candidate pairs come from a small inverted index,
     # keeping the local grouping pass bounded instead of comparing every file pair.
@@ -1046,14 +1060,22 @@ def discover_projects() -> list[dict[str, object]]:
         vocabulary = Counter(term for item in members for term in _explore_terms(f"{item['name']} {item['text']}", 8))
         topics = [term for term, _ in vocabulary.most_common(5)]
         name = " · ".join(term.title() for term in topics[:2]) or "Related workspace"
-        identity_basis = "|".join([*(str(value) for value in sorted({str(item["folder_id"]) for item in members})), *topics[:3]])
-        stable_identity = hashlib.sha256(identity_basis.casefold().encode("utf-8")).hexdigest()[:20]
+        identity_basis = "|".join(sorted(term.casefold() for term in topics[:5]))
+        stable_identity = hashlib.sha256(identity_basis.encode("utf-8")).hexdigest()[:20]
         projects.append({
             "id": f"topic:{stable_identity}", "name": name,
             "folder_name": f"{len({item['folder_name'] for item in members})} folders", "summary": ", ".join(topics),
             "file_count": len(members), "updated_at": max(str(item["modified_at"]) for item in members), "topics": topics,
-            "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
+            "files": [{key: item[key] for key in ("file_id", "folder_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
         })
+    recent_events = activity_timeline(1000)
+    for project in projects:
+        member_locations = {(str(file.get("folder_id", "")), str(file["relative_path"]).replace("\\", "/")) for file in project["files"]}
+        project["activity"] = [{
+            "event_type": event["event_type"], "observed_at": event["observed_at"],
+            "relative_path": event["relative_path"], "related_path": event.get("related_path"), "file_id": event["file_id"],
+        } for event in recent_events if (str(event["folder_id"]), str(event["relative_path"]).replace("\\", "/")) in member_locations or
+            (event.get("related_path") and (str(event["folder_id"]), str(event["related_path"]).replace("\\", "/")) in member_locations)][:8]
     return sorted(projects, key=lambda item: str(item["updated_at"]), reverse=True)[:100]
 
 
@@ -1121,7 +1143,8 @@ def discover_versions() -> dict[str, object]:
     similar_images.sort(key=lambda item: int(item["distance"]))
     timeline: dict[tuple[str, str], list[dict[str, object]]] = defaultdict(list)
     event_folder_names: dict[str, str] = {}
-    for event in activity_timeline(1000):
+    activity_events = activity_timeline(1000)
+    for event in activity_events:
         key = (str(event["folder_id"]), str(event["relative_path"]))
         timeline[key].append({"event_type": event["event_type"], "observed_at": event["observed_at"], "file_id": event["file_id"], "related_path": event.get("related_path")})
         event_folder_names[key[0]] = str(event["folder_name"])
@@ -1129,8 +1152,14 @@ def discover_versions() -> dict[str, object]:
                          "events": sorted(events, key=lambda item: str(item["observed_at"]), reverse=True)}
                         for (folder_id, relative_path), events in timeline.items() if len(events) > 1]
     version_timeline.sort(key=lambda item: str(item["events"][0]["observed_at"]), reverse=True)
+    move_links = [{"folder_id": event["folder_id"], "folder_name": event["folder_name"], "source_path": event["related_path"],
+                   "destination_path": event["relative_path"], "file_id": event["file_id"], "observed_at": event["observed_at"],
+                   "relationship": "Observed file move"}
+                  for event in activity_events if event["event_type"] == "moved" and event.get("related_path")][:100]
     return {"exact_duplicates": exact, "near_duplicates": near[:100], "similar_images": similar_images[:100],
-            "version_timeline": version_timeline[:100], "checked_text_files": len(candidates), "checked_images": len(images)}
+            "version_timeline": version_timeline[:100], "move_links": move_links,
+            "indexed_file_ids": [int(item["file_id"]) for item in all_files],
+            "checked_text_files": len(candidates), "checked_images": len(images)}
 
 
 @app.get("/api/discover/declutter", tags=["digital declutter"])

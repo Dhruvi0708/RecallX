@@ -67,3 +67,26 @@ def test_discover_graph_route_returns_evidence_policy_and_valid_nodes(monkeypatc
     assert response["nodes"][0]["file_id"] == 7
     assert response["generated_at"]
     assert "shared named entities" in response["evidence_policy"]
+
+
+def test_discover_graph_reuses_cached_relationships_until_file_content_changes(monkeypatch):
+    from recallx_api import main
+
+    fixtures = [_file(7, "OpenAI notes.md", "OpenAI retrieval notes.")]
+    calls = []
+    original_builder = main.build_knowledge_graph
+
+    def count_build(files, **kwargs):
+        calls.append(1)
+        return original_builder(files, **kwargs)
+
+    monkeypatch.setattr(main, "explore_files", lambda _limit: list(fixtures))
+    monkeypatch.setattr(main, "build_knowledge_graph", count_build)
+    main._graph_cache_signature = None
+    main._graph_cache_payload = None
+    main.discover_graph()
+    main.discover_graph()
+    fixtures[0] = _file(7, "OpenAI notes.md", "OpenAI retrieval documents updated.")
+    main.discover_graph()
+
+    assert len(calls) == 2

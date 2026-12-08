@@ -175,6 +175,7 @@ interface RecallXProject {
   updated_at: string
   topics: string[]
   files: RecallXExploreFile[]
+  activity?: Array<{ event_type: string; observed_at: string; relative_path: string; related_path?: string | null; file_id: number | null }>
 }
 
 interface RecallXActivityEvent {
@@ -198,6 +199,8 @@ interface RecallXVersionData {
   exact_duplicates: Array<{ content_hash: string; copies: number; files: RecallXExploreFile[] }>
   near_duplicates: Array<{ similarity: number; files: RecallXExploreFile[] }>
   similar_images?: Array<{ similarity: number; distance: number; files: RecallXExploreFile[] }>
+  move_links?: Array<{ folder_id: string; folder_name: string; source_path: string; destination_path: string; file_id: number | null; observed_at: string; relationship: string }>
+  indexed_file_ids?: number[]
   version_timeline?: Array<{ folder_id: string; folder_name: string; relative_path: string; events: Array<{ event_type: string; observed_at: string; file_id: number | null; related_path?: string | null }> }>
   checked_images?: number
   checked_text_files: number

@@ -24,6 +24,9 @@ MAX_ARCHIVE_TEXT_BYTES = 20 * 1024 * 1024
 MAX_ARCHIVE_MEMBER_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 500
 MAX_ARCHIVE_TOTAL_UNPACKED_BYTES = 64 * 1024 * 1024
+MAX_EMAIL_ATTACHMENT_BYTES = 1 * 1024 * 1024
+MAX_EMAIL_ATTACHMENT_TOTAL_BYTES = 4 * 1024 * 1024
+SAFE_TEXT_ATTACHMENT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".log", ".yaml", ".yml", ".ini", ".toml"}
 OCR_DPI = 160
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py", ".eml", ".mbox",
@@ -121,23 +124,99 @@ class _BookmarkParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links: list[str] = []
         self._href = ""
+        self._attributes: dict[str, str] = {}
         self._label: list[str] = []
+        self._folder_stack: list[str] = []
+        self._pending_folder: str | None = None
+        self._heading: list[str] = []
+        self._in_heading = False
+        self._dl_depth = 0
+        self.records: list[dict[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag.casefold() == "a":
-            self._href = next((value or "" for key, value in attrs if key.casefold() == "href"), "")
+        lowered = tag.casefold()
+        values = {key.casefold(): value or "" for key, value in attrs}
+        if lowered == "h3":
+            self._heading = []
+            self._in_heading = True
+        elif lowered == "dl":
+            self._dl_depth += 1
+            if self._pending_folder:
+                self._folder_stack.append(self._pending_folder)
+                self._pending_folder = None
+        elif lowered == "a":
+            self._href = values.get("href", "")
+            self._attributes = {key: values[key] for key in ("add_date", "last_modified", "icon") if values.get(key)}
             self._label = []
 
     def handle_data(self, data: str) -> None:
+        if self._in_heading:
+            self._heading.append(data.strip())
         if self._href:
             self._label.append(data.strip())
 
     def handle_endtag(self, tag: str) -> None:
-        if tag.casefold() == "a" and self._href:
+        lowered = tag.casefold()
+        if lowered == "h3" and self._in_heading:
+            self._pending_folder = " ".join(part for part in self._heading if part).strip() or None
+            self._in_heading = False
+        elif lowered == "dl" and self._dl_depth:
+            self._dl_depth -= 1
+            if self._folder_stack:
+                self._folder_stack.pop()
+        elif lowered == "a" and self._href:
             label = " ".join(part for part in self._label if part)
             destination = html.unescape(self._href)
-            self.links.append(f"{label} — {destination}" if label else destination)
+            metadata = [f"{key.replace('_', ' ')}: {value}" for key, value in self._attributes.items()]
+            prefix = " / ".join(self._folder_stack)
+            title = f"{prefix} / {label}" if prefix and label else label or prefix
+            self.records.append({"title": label, "url": destination, "folder": prefix,
+                                 "added_at": self._attributes.get("add_date", ""),
+                                 "modified_at": self._attributes.get("last_modified", "")})
+            value = f"{title} — {destination}" if title else destination
+            if metadata:
+                value += " (" + "; ".join(metadata) + ")"
+            self.links.append(value)
             self._href = ""
+            self._attributes = {}
+
+
+def email_message_record(message) -> dict[str, object]:
+    """Extract bounded, inert email text and safe text attachments in memory."""
+    bodies: list[str] = []
+    attachment_names: list[str] = []
+    attachment_bytes = 0
+    for part in message.walk() if message.is_multipart() else [message]:
+        if part.get_content_disposition() == "attachment":
+            filename = Path(part.get_filename() or "").name
+            extension = Path(filename).suffix.casefold()
+            raw_attachment = part.get_payload(decode=True) or b""
+            if extension not in SAFE_TEXT_ATTACHMENT_EXTENSIONS or not raw_attachment or len(raw_attachment) > MAX_EMAIL_ATTACHMENT_BYTES or attachment_bytes + len(raw_attachment) > MAX_EMAIL_ATTACHMENT_TOTAL_BYTES:
+                continue
+            attachment_bytes += len(raw_attachment)
+            attachment_names.append(filename)
+            try:
+                attachment_text = raw_attachment.decode(part.get_content_charset() or "utf-8", errors="replace")
+            except LookupError:
+                attachment_text = raw_attachment.decode("utf-8", errors="replace")
+            if extension in {".html", ".htm", ".xml"}:
+                attachment_text = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>|<[^>]+>", " ", attachment_text, flags=re.IGNORECASE | re.DOTALL)
+            bodies.append(f"[Text attachment: {filename}]\n{_limit(attachment_text)}")
+            continue
+        if part.get_content_maintype() != "text":
+            continue
+        try:
+            value = part.get_content() if hasattr(part, "get_content") else part.get_payload(decode=True)
+            if isinstance(value, bytes):
+                value = value.decode(part.get_content_charset() or "utf-8", errors="replace")
+        except (LookupError, UnicodeDecodeError):
+            continue
+        if part.get_content_subtype() == "html":
+            value = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>|<[^>]+>", " ", str(value), flags=re.IGNORECASE | re.DOTALL)
+        bodies.append(str(value))
+    return {"subject": str(message.get("subject", "")), "sender": str(message.get("from", "")),
+            "date": str(message.get("date", "")), "content": _limit("\n".join(bodies)),
+            "attachment_names": attachment_names}
 
 
 @functools.lru_cache(maxsize=1)
@@ -228,21 +307,9 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
                 for message_index, message in enumerate(messages or []):
                     if message_index >= 500:
                         break
-                    headers = [f"Subject: {message.get('subject', '')}", f"From: {message.get('from', '')}", f"Date: {message.get('date', '')}"]
-                    bodies = []
-                    for part in message.walk() if message.is_multipart() else [message]:
-                        if part.get_content_disposition() == "attachment" or part.get_content_maintype() != "text":
-                            continue
-                        try:
-                            value = part.get_content() if hasattr(part, "get_content") else part.get_payload(decode=True)
-                            if isinstance(value, bytes):
-                                value = value.decode(part.get_content_charset() or "utf-8", errors="replace")
-                        except (LookupError, UnicodeDecodeError):
-                            continue
-                        if part.get_content_subtype() == "html":
-                            value = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>|<[^>]+>", " ", str(value), flags=re.IGNORECASE | re.DOTALL)
-                        bodies.append(str(value))
-                    message_text = "\n".join([*headers, *bodies])
+                    record = email_message_record(message)
+                    headers = [f"Subject: {record['subject']}", f"From: {record['sender']}", f"Date: {record['date']}"]
+                    message_text = "\n".join([*headers, str(record["content"])])
                     remaining = MAX_EXTRACTED_CHARACTERS - sum(map(len, parts))
                     if remaining <= 0:
                         break

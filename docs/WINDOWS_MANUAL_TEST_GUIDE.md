@@ -1,5 +1,7 @@
 # RecallX Milestone 1 Windows Manual Test Guide
 
+This guide also includes pending real-model checks for Milestone 2 and project/time-machine/version integration checks for Milestone 3. The automated model-verification script never downloads models; install them only through RecallX's consent flow first.
+
 Run these checks on the Windows laptop that will run RecallX. Automated backend and renderer tests do not verify native shortcut ownership, Explorer actions, removable/network filesystem notifications, or the packaged installer. Use a temporary test library with synthetic files only.
 
 ## 1. Install and launch
@@ -104,3 +106,31 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 - Quick Recall and native actions: Pass / Fail (notes):
 - Large library / USB / network share: Pass / Fail / Not available (sizes, time, RSS):
 - Logs or screenshots (redacted):
+
+## Milestone 2 and 3 real-device checks
+
+1. Create a labeled, non-sensitive screenshot set with at least 20 images and one natural-language query per expected image. In RecallX Privacy Center, explicitly install the CLIP model. From the project root run:
+
+   ```powershell
+   backend\.venv\Scripts\python.exe scripts\verify-local-models.py --image "C:\path\to\fixture\one.png" --image "C:\path\to\fixture\two.png" --pair "the expected subject::one.png" --pair "the second expected subject::two.png"
+   ```
+
+   Record the complete JSON output, CPU, RAM and device. Check that `verified` is true, the correct image ranks first for each labeled query, and load/inference latency and peak RSS are acceptable for the device. This script verifies local model inference only; the UI search path must also return the expected indexed files and source references. Do not include private screenshots in shared logs.
+
+2. For speech, build/use the transcription-enabled Windows package, explicitly install the model in Privacy Center, then run with a short fixture and manually checked UTF-8 transcript:
+
+   ```powershell
+   backend\.venv\Scripts\python.exe scripts\verify-local-models.py --audio "C:\path\to\fixture\speech.wav" --reference "C:\path\to\fixture\reference.txt" --expected-first-start 1.2
+   ```
+
+   Record `word_error_rate`, first-segment timestamp error, duration, inference time, real-time factor and peak RSS. Compare with the known transcript; do not count successful model loading alone as accurate transcription.
+
+3. In a disposable library, verify project cards show recent changes for their current files after a rename and after moving a member to another selected folder. Save, pin, rename, split, merge and edit membership, restart the app and check the curation persistence behavior. Note that generated cluster records are not persisted by the backend; saved curation is currently browser localStorage.
+
+4. In Versions, compare two known versions and one unrelated similar-text document. Confirm exact and probable relationships are labeled distinctly, side-by-side text opens, manually grouped files remain grouped after restart, removing a group member works, and a missing file is identified instead of opened. Move a file inside a watched folder and verify the observed path pair is accurate.
+
+5. Exercise imported-content requirements only if an import UI is available in the build. The current build has extraction support for user-provided bookmark exports and EML/MBOX sources but does not expose the managed import workflow. Do not browse browser profiles or fetch bookmark URLs. Treat absent import preview, deduplication, cancellation and removal controls as not implemented.
+
+## Milestone 2 legacy Office format decision
+
+Legacy `.doc`, `.ppt`, and `.xls` content extraction is **not implemented** in this build; extension recognition alone is not extraction. Existing tests cover modern OOXML paths and hostile/corrupt input. No Office parser has been added because the evaluated options introduce packaging/security tradeoffs that require a deliberate dependency decision. See `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md` before selecting an implementation.

@@ -121,6 +121,53 @@ def test_mbox_reads_messages_incrementally_and_with_a_message_limit(tmp_path) ->
     assert "unique phrase 509" not in text
 
 
+def test_email_indexes_bounded_plain_text_attachments_but_skips_active_and_archive_files(tmp_path) -> None:
+    path = tmp_path / "message.eml"
+    message = EmailMessage()
+    message["Subject"] = "Project update"
+    message["From"] = "sender@example.test"
+    message["Date"] = "Tue, 01 Dec 2026 12:00:00 +0000"
+    message.set_content("Message body searchable words")
+    message.add_attachment(b"attachment-only searchable phrase", maintype="text", subtype="plain", filename="notes.txt")
+    message.add_attachment(b"must never be executed", maintype="application", subtype="x-msdownload", filename="danger.exe")
+    message.add_attachment(b"nested secret phrase", maintype="application", subtype="zip", filename="archive.zip")
+    path.write_bytes(message.as_bytes())
+
+    text, _, _ = text_extraction.extract_content_details(path)
+
+    assert "Subject: Project update" in text
+    assert "From: sender@example.test" in text
+    assert "Message body searchable words" in text
+    assert "attachment-only searchable phrase" in text
+    assert "danger.exe" not in text
+    assert "must never be executed" not in text
+    assert "nested secret phrase" not in text
+
+
+def test_email_skips_text_attachments_over_per_file_limit(tmp_path) -> None:
+    path = tmp_path / "large-attachment.eml"
+    message = EmailMessage()
+    message.set_content("Small body")
+    message.add_attachment(b"x" * (text_extraction.MAX_EMAIL_ATTACHMENT_BYTES + 1), maintype="text", subtype="plain", filename="large.txt")
+    path.write_bytes(message.as_bytes())
+
+    text, _, _ = text_extraction.extract_content_details(path)
+
+    assert "Small body" in text
+    assert "Text attachment: large.txt" not in text
+
+
+def test_bookmark_export_preserves_folders_and_available_metadata(tmp_path) -> None:
+    path = tmp_path / "bookmarks.html"
+    path.write_text('''<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p><DT><H3>Research</H3><DL><p><DT><A HREF="https://example.test/paper" ADD_DATE="123">Paper notes</A></DL></DL>''', encoding="utf-8")
+
+    text = extract_text(path)
+
+    assert "Research / Paper notes" in text
+    assert "https://example.test/paper" in text
+    assert "add date: 123" in text
+
+
 def test_ocr_extracts_image_text_and_normalized_boxes(tmp_path, monkeypatch) -> None:
     path = tmp_path / "screenshot.png"
     Image.new("RGB", (100, 50), "white").save(path)

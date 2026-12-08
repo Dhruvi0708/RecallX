@@ -170,6 +170,12 @@ button:focus-visible, input:focus-visible { outline: 3px solid #a8c66b; outline-
 .project-member-list button>span:last-child,.version-group button>span { display:grid; min-width:0; gap:3px; }
 .project-member-list strong,.version-group strong { overflow:hidden; color:var(--ink); font-size:10px; text-overflow:ellipsis; white-space:nowrap; }
 .project-member-list small,.version-group small { overflow:hidden; color:var(--muted); font-size:9px; text-overflow:ellipsis; white-space:nowrap; }
+.project-activity { display:grid; gap:5px; padding:9px; border:1px solid var(--line); border-radius:8px; background:var(--surface-soft); }
+.project-activity h3 { margin:0 0 2px; color:var(--ink); font-size:10px; font-weight:650; }
+.project-activity-row { display:grid; grid-template-columns:14px minmax(0,1fr) auto; align-items:center; gap:5px; color:var(--body); font-size:9px; }
+.project-activity-row span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.project-activity-row small { color:var(--muted); font-size:8px; }
+.saved-version-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px; }
 .activity-session-list,.version-groups { display:grid; gap:9px; }
 .activity-session,.version-group { padding:12px; border:1px solid var(--line); border-radius:9px; background:var(--surface); }
 .activity-session>header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
