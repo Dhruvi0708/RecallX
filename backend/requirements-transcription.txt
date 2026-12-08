@@ -1,0 +1,2 @@
+# Optional local speech-to-text engine. Kept out of the base installer dependency set.
+faster-whisper==1.2.1

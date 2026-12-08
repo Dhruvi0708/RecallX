@@ -4,6 +4,7 @@ const path = require('node:path')
 
 const root = path.resolve(__dirname, '..')
 const backend = path.join(root, 'backend')
+const includeTranscription = process.argv.includes('--with-transcription')
 const python = process.env.RECALLX_PYTHON || path.join(
   backend,
   '.venv',
@@ -29,8 +30,16 @@ const args = [
   '--paths', backend,
   '--collect-all', 'fastembed', '--collect-all', 'rapidocr',
   '--collect-all', 'pymupdf', '--collect-all', 'cv2',
-  path.join(backend, 'recallx_api', 'launcher.py'),
 ]
+if (includeTranscription) {
+  const runtimeCheck = spawnSync(python, ['-c', 'import faster_whisper, ctranslate2, av'], { cwd: backend, encoding: 'utf8' })
+  if (runtimeCheck.status !== 0) {
+    console.error('The optional speech runtime is not installed. Install backend/requirements-transcription.txt in backend/.venv, then retry.')
+    process.exit(runtimeCheck.status || 1)
+  }
+  args.push('--collect-all', 'faster_whisper', '--collect-all', 'ctranslate2', '--collect-all', 'av')
+}
+args.push(path.join(backend, 'recallx_api', 'launcher.py'))
 const result = spawnSync(python, args, { cwd: backend, stdio: 'inherit', windowsHide: true })
 if (result.error) {
   console.error(`RecallX could not package the local API: ${result.error.message}`)
@@ -43,4 +52,4 @@ if (!fs.existsSync(executable)) {
   console.error('The backend packaging command completed without producing its expected executable.')
   process.exit(1)
 }
-console.log(`Packaged RecallX backend at ${path.relative(root, executable)}`)
+console.log(`Packaged RecallX backend${includeTranscription ? ' with local transcription support' : ''} at ${path.relative(root, executable)}`)

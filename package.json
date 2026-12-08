@@ -16,9 +16,11 @@
     "electron:dev": "concurrently -k \"vite --host 127.0.0.1\" \"node scripts/start-local-api.cjs\" \"wait-on tcp:5173 tcp:8765 && electron . --dev-server\"",
     "electron:preview": "npm run build && concurrently -k \"node scripts/start-local-api.cjs\" \"wait-on tcp:8765 && electron .\"",
     "backend:package": "node scripts/package-backend.cjs",
+    "backend:package:transcription": "node scripts/package-backend.cjs --with-transcription",
     "licenses:inventory": "node scripts/generate-license-inventory.cjs release --require-known",
     "icon:mac": "sh scripts/create-mac-icon.sh",
     "package:win": "node scripts/check-build-platform.cjs win32 && npm run build && npm run backend:package && npm run licenses:inventory && electron-builder --win nsis --x64 && node scripts/smoke-packaged.cjs && node scripts/write-checksums.cjs release",
+    "package:win:transcription": "node scripts/check-build-platform.cjs win32 && npm run build && npm run backend:package:transcription && npm run licenses:inventory && electron-builder --win nsis --x64 && node scripts/smoke-packaged.cjs && node scripts/write-checksums.cjs release",
     "package:win-arm64": "node scripts/check-build-platform.cjs win-arm64 && npm run build && npm run backend:package && npm run licenses:inventory && electron-builder --win nsis --arm64 && node scripts/smoke-packaged.cjs && node scripts/write-checksums.cjs release",
     "package:linux": "node scripts/check-build-platform.cjs linux && npm run build && npm run backend:package && npm run licenses:inventory && electron-builder --linux AppImage deb --x64 && node scripts/smoke-packaged.cjs && node scripts/write-checksums.cjs release",
     "package:mac": "node scripts/check-build-platform.cjs mac && npm run build && npm run icon:mac && npm run backend:package && npm run licenses:inventory && electron-builder --mac dmg zip && node scripts/smoke-packaged.cjs && node scripts/write-checksums.cjs release"
