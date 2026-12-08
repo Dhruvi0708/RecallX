@@ -47,6 +47,7 @@ The SQLite index is not encrypted separately; access follows the current OS acco
 ## Project docs
 
 - [Development roadmap and implementation status](ROADMAP.md)
+- [Features 3–15: implementation and remaining work](docs/ROADMAP_3_15_STATUS.md)
 - [Website deployment](DEPLOYMENT.md)
 - [Desktop release and signing](RELEASE_GUIDE.md)
 - [Architecture](ARCHITECTURE.md)

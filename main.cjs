@@ -1,0 +1,764 @@
+const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard, session } = require('electron')
+const fs = require('node:fs')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { randomBytes, randomUUID } = require('node:crypto')
+const { fileURLToPath } = require('node:url')
+const { recallxDataDirectory } = require('./app-data.cjs')
+const { canOpenIndexedFile } = require('./file-policy.cjs')
+
+const requestedApiPort = Number(process.env.RECALLX_API_PORT)
+const apiPort = Number.isInteger(requestedApiPort) && requestedApiPort >= 1024 && requestedApiPort <= 65535 ? requestedApiPort : 8765
+const apiUrl = `http://127.0.0.1:${apiPort}`
+const dataDirectory = recallxDataDirectory()
+const apiTokenPath = path.join(dataDirectory, 'local-api.token')
+const preferencesPath = path.join(dataDirectory, 'preferences.json')
+let apiToken = ''
+let apiProcess = null
+let mainWindow = null
+let quickSearchWindow = null
+let tray = null
+let isQuitting = false
+let quickSearchShortcut = 'CommandOrControl+Shift+Space'
+const selectedFolders = new Map()
+
+function apiHeaders(extra = {}) {
+  if (!apiToken) {
+    try { apiToken = fs.readFileSync(apiTokenPath, 'utf8').trim() } catch {}
+  }
+  if (!apiToken) throw new Error('RecallX could not read its local service token. Restart the app to reconnect securely.')
+  return { ...extra, Authorization: `Bearer ${apiToken}` }
+}
+
+function writeSmokeLog(message) {
+  if (!process.argv.includes('--smoke-test') || !process.env.RECALLX_SMOKE_LOG) return
+  try { fs.appendFileSync(process.env.RECALLX_SMOKE_LOG, `${message}\n`, 'utf8') } catch {}
+}
+
+function removeApiToken(token) {
+  try {
+    if (fs.readFileSync(apiTokenPath, 'utf8') === token) fs.unlinkSync(apiTokenPath)
+  } catch {}
+}
+
+function readPreferences() {
+  try {
+    const value = JSON.parse(fs.readFileSync(preferencesPath, 'utf8'))
+    return {
+      quickSearchShortcut: typeof value.quickSearchShortcut === 'string' ? value.quickSearchShortcut : 'CommandOrControl+Shift+Space',
+      launchAtLogin: Boolean(value.launchAtLogin),
+    }
+  } catch { return { quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false } }
+}
+
+function writePreferences(value) {
+  fs.mkdirSync(dataDirectory, { recursive: true })
+  const temporaryPath = `${preferencesPath}.tmp`
+  fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 })
+  fs.renameSync(temporaryPath, preferencesPath)
+}
+
+async function startBundledApi() {
+  const token = randomBytes(32).toString('hex')
+  fs.mkdirSync(path.dirname(apiTokenPath), { recursive: true })
+  fs.writeFileSync(apiTokenPath, token, { encoding: 'utf8', mode: 0o600 })
+  apiToken = token
+  const executableName = process.platform === 'win32' ? 'recallx-api.exe' : 'recallx-api'
+  const executable = path.join(process.resourcesPath, 'recallx-api', executableName)
+  if (!fs.existsSync(executable)) {
+    removeApiToken(token)
+    throw new Error('The bundled RecallX local service is missing. Reinstall the app and try again.')
+  }
+  let processError = null
+  apiProcess = spawn(executable, [], {
+    cwd: path.dirname(executable),
+    env: { ...process.env, RECALLX_API_TOKEN: token, RECALLX_DATA_DIR: dataDirectory },
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  apiProcess.once('error', error => { processError = error })
+  apiProcess.once('exit', () => removeApiToken(token))
+
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (processError) throw new Error(`RecallX could not start its local service: ${processError.message}`)
+    if (apiProcess.exitCode !== null) throw new Error('RecallX’s local service stopped before it was ready. Restart the app and try again.')
+    try {
+      const response = await fetch(`${apiUrl}/api/health`, { headers: apiHeaders() })
+      if (response.ok) return
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  apiProcess.kill()
+  removeApiToken(token)
+  throw new Error('RecallX’s local service did not start in time. Restart the app and try again.')
+}
+
+function assertTrustedSender(event) {
+  const senderUrl = event.senderFrame?.url || ''
+  let trusted = false
+  try {
+    const parsed = new URL(senderUrl)
+    trusted = process.argv.includes('--dev-server')
+      ? parsed.origin === 'http://127.0.0.1:5173'
+      : parsed.protocol === 'file:' && path.resolve(fileURLToPath(parsed)) === path.resolve(__dirname, '..', 'dist', 'index.html')
+  } catch {}
+  if (!trusted) throw new Error('RecallX refused a request from an untrusted page.')
+}
+
+function allowTrustedExternal(url) {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === 'https:' && parsed.hostname === 'ollama.com') void shell.openExternal(parsed.href)
+  } catch {}
+  return { action: 'deny' }
+}
+
+function installContentSecurityPolicy() {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({ responseHeaders: {
+      ...details.responseHeaders,
+      'Content-Security-Policy': ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"],
+      'X-Content-Type-Options': ['nosniff'],
+      'Referrer-Policy': ['no-referrer'],
+    } })
+  })
+}
+
+async function callLocalApi(route, init) {
+  let response
+  try {
+    response = await fetch(`${apiUrl}${route}`, { ...init, headers: apiHeaders(init?.headers) })
+  } catch {
+    throw new Error('RecallX’s local service is unavailable. Start the API and try again.')
+  }
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.detail || 'The local service could not complete that request.')
+  return data
+}
+
+function appendSearchFilters(params, filters = {}) {
+  if (!filters || typeof filters !== 'object') return
+  if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) params.set('modified_after', filters.modifiedAfter)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) params.set('modified_before', filters.modifiedBefore)
+  for (const key of ['minSizeBytes', 'maxSizeBytes']) {
+    if (Number.isSafeInteger(filters[key]) && filters[key] >= 0) params.set(key === 'minSizeBytes' ? 'min_size' : 'max_size', String(filters[key]))
+  }
+  if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) params.set('extension', filters.extension.replace(/^\./, ''))
+  if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) {
+    for (const fileId of filters.fileIds) if (Number.isInteger(fileId) && fileId > 0) params.append('file_ids', String(fileId))
+  }
+}
+
+ipcMain.handle('recallx:check-api', async event => {
+  assertTrustedSender(event)
+  try { await callLocalApi('/api/health'); return true } catch { return false }
+})
+
+ipcMain.handle('recallx:list-folders', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/folders')
+})
+
+ipcMain.handle('recallx:privacy-report', async (event, offset = 0) => {
+  assertTrustedSender(event)
+  const safeOffset = Number.isInteger(offset) ? Math.max(0, Math.min(offset, 10000000)) : 0
+  return callLocalApi(`/api/privacy/report?limit=100&offset=${safeOffset}`)
+})
+
+ipcMain.handle('recallx:privacy-activity', async (event, settings) => {
+  assertTrustedSender(event)
+  const body = { enabled: Boolean(settings?.enabled), retention_days: [7, 30, 90, 365, 3650].includes(settings?.retentionDays) ? settings.retentionDays : 90 }
+  return callLocalApi('/api/privacy/activity', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:privacy-runtime', async (event, settings) => {
+  assertTrustedSender(event)
+  const body = { offline_mode: Boolean(settings?.offlineMode), processing_mode: settings?.processingMode === 'quiet' ? 'quiet' : 'balanced' }
+  return callLocalApi('/api/privacy/runtime', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:export-diagnostics', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showSaveDialog(mainWindow, { title: 'Export privacy-safe diagnostics', defaultPath: path.join(app.getPath('documents'), `RecallX-diagnostics-${new Date().toISOString().slice(0, 10)}.json`), filters: [{ name: 'JSON diagnostics', extensions: ['json'] }] })
+  if (result.canceled || !result.filePath) return false
+  const report = await callLocalApi('/api/system/diagnostics')
+  fs.writeFileSync(result.filePath, `${JSON.stringify(report, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  return true
+})
+
+ipcMain.handle('recallx:plugins-list', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/plugins')
+})
+
+ipcMain.handle('recallx:plugins-install', async event => {
+  assertTrustedSender(event)
+  const selected = await dialog.showOpenDialog(mainWindow, { title: 'Choose a RecallX search plugin manifest', properties: ['openFile'], filters: [{ name: 'Plugin manifest', extensions: ['json'] }] })
+  if (selected.canceled || !selected.filePaths[0]) return null
+  const stat = fs.statSync(selected.filePaths[0])
+  if (stat.size > 64 * 1024) throw new Error('Plugin manifest files must be smaller than 64 KB.')
+  let manifest
+  try { manifest = JSON.parse(fs.readFileSync(selected.filePaths[0], 'utf8')) } catch { throw new Error('The selected plugin manifest is not valid JSON.') }
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Install search plugin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Install a local search plugin?', message: 'This declarative plugin can run the local searches listed in its manifest.', detail: 'RecallX does not run plugin code. Plugins cannot access files directly or connect to the network.' })
+  if (answer.response !== 0) return null
+  return callLocalApi('/api/plugins', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ manifest }) })
+})
+
+ipcMain.handle('recallx:plugins-remove', async (event, pluginId, pluginName) => {
+  assertTrustedSender(event)
+  if (typeof pluginId !== 'string' || !/^[a-z][a-z0-9]*(?:\.[a-z0-9-]+){1,5}$/.test(pluginId)) throw new Error('Invalid search plugin id.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove plugin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove search plugin?', message: `Remove ${String(pluginName || pluginId).slice(0, 80)}?`, detail: 'This removes the plugin definition. It does not change files or your index.' })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/plugins/${encodeURIComponent(pluginId)}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:plugins-run-search', async (event, pluginId, actionId) => {
+  assertTrustedSender(event)
+  if (typeof pluginId !== 'string' || typeof actionId !== 'string' || pluginId.length > 100 || !/^[a-z][a-z0-9-]{0,31}$/.test(actionId)) throw new Error('Invalid local search action.')
+  return callLocalApi(`/api/plugins/${encodeURIComponent(pluginId)}/actions/${encodeURIComponent(actionId)}/run`, { method: 'POST' })
+})
+
+ipcMain.handle('recallx:privacy-models', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/privacy/models')
+})
+
+ipcMain.handle('recallx:privacy-clear-model', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove the local meaning model?', message: 'Delete RecallX’s downloaded embedding model and its meaning-search index?', detail: 'The model can be downloaded again when you enable meaning search. Ollama models are managed separately in the Ollama app.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/models', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-ollama-pull', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/privacy/ollama/pull', { method: 'POST' })
+})
+
+ipcMain.handle('recallx:privacy-ollama-pull-status', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid Ollama download job.')
+  return callLocalApi(`/api/privacy/ollama/pull/${jobId}`)
+})
+
+ipcMain.handle('recallx:privacy-ollama-remove', async (event, modelName) => {
+  assertTrustedSender(event)
+  if (typeof modelName !== 'string' || !/^[A-Za-z0-9._:-]{1,100}$/.test(modelName)) throw new Error('Invalid Ollama model name.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove Ollama model?', message: `Remove ${modelName} from Ollama?`, detail: 'This model can be downloaded again later. Other Ollama models stay installed.' })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/privacy/ollama/models/${encodeURIComponent(modelName)}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-delete-folder', async (event, folderId, folderName) => {
+  assertTrustedSender(event)
+  if (typeof folderId !== 'string' || !/^[\da-f]{32}$/i.test(folderId)) throw new Error('Invalid indexed folder.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove indexed data', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove this folder from RecallX?', message: 'Delete this folder and its indexed file data from RecallX?', detail: `${String(folderName || 'Selected folder').slice(0, 120)}\nOriginal files on disk will stay untouched.` })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/privacy/folders/${folderId}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-delete-file', async (event, fileId, fileName) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid indexed file.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove indexed data', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Forget this file?', message: 'Delete this file’s indexed text, OCR, tags, and search data from RecallX?', detail: `${String(fileName || 'Selected file').slice(0, 160)}\nThe original file will stay where it is.` })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-clear-history', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Clear history', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Clear local activity?', message: 'Clear saved searches and observed file activity?', detail: 'This does not delete indexed files or originals.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/history', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-reset', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Reset RecallX data'], defaultId: 0, cancelId: 0, title: 'Reset all RecallX data?', message: 'Delete the complete local index, saved collections, notes, and activity history?', detail: 'Original files will not be changed. You will need to add and scan folders again.' })
+  if (answer.response !== 1) return false
+  await callLocalApi('/api/privacy/reset', { method: 'POST' })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-backup', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showSaveDialog(mainWindow, { title: 'Back up your RecallX library', defaultPath: path.join(app.getPath('documents'), `RecallX-backup-${new Date().toISOString().slice(0, 10)}.sqlite3`), filters: [{ name: 'RecallX database backup', extensions: ['sqlite3', 'db'] }] })
+  if (result.canceled || !result.filePath) return false
+  await callLocalApi('/api/privacy/backup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: result.filePath }) })
+  return true
+})
+
+ipcMain.handle('recallx:privacy-restore', async event => {
+  assertTrustedSender(event)
+  const selected = await dialog.showOpenDialog(mainWindow, { title: 'Choose a RecallX backup', properties: ['openFile'], filters: [{ name: 'RecallX database backup', extensions: ['sqlite3', 'db'] }] })
+  if (selected.canceled || !selected.filePaths[0]) return false
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Restore backup'], defaultId: 0, cancelId: 0, title: 'Replace this RecallX library?', message: 'Restore the selected backup and replace the current local RecallX index?', detail: 'The current RecallX database will be overwritten. Original files on disk are not changed.' })
+  if (answer.response !== 1) return false
+  await callLocalApi('/api/privacy/restore', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: selected.filePaths[0] }) })
+  return true
+})
+
+ipcMain.handle('recallx:indexing-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/indexing/status')
+})
+
+ipcMain.handle('recallx:get-preferences', async event => {
+  assertTrustedSender(event)
+  const preferences = readPreferences()
+  return { ...preferences, launchAtLogin: app.getLoginItemSettings().openAtLogin }
+})
+
+ipcMain.handle('recallx:save-preferences', async (event, input) => {
+  assertTrustedSender(event)
+  const previous = readPreferences()
+  const shortcut = typeof input?.quickSearchShortcut === 'string' ? input.quickSearchShortcut.trim() : previous.quickSearchShortcut
+  const shortcutPattern = /^(?:(?:CommandOrControl|Control|Alt|Shift|Super)\+){1,3}(?:[A-Z0-9]|Space|F(?:[1-9]|1[0-2]))$/i
+  if (!shortcutPattern.test(shortcut)) throw new Error('Use a shortcut with one to three modifiers, such as Control+Shift+Space.')
+  const launchAtLogin = Boolean(input?.launchAtLogin)
+  globalShortcut.unregister(quickSearchShortcut)
+  if (!globalShortcut.register(shortcut, showQuickSearch)) {
+    globalShortcut.register(quickSearchShortcut, showQuickSearch)
+    throw new Error('That keyboard shortcut is already in use by another app.')
+  }
+  quickSearchShortcut = shortcut
+  app.setLoginItemSettings({ openAtLogin: launchAtLogin, openAsHidden: true })
+  writePreferences({ quickSearchShortcut: shortcut, launchAtLogin })
+  if (tray) { tray.destroy(); createTray() }
+  return { quickSearchShortcut: shortcut, launchAtLogin }
+})
+
+ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
+  assertTrustedSender(event)
+  const params = new URLSearchParams()
+  if (['week', 'month', 'all'].includes(filters.period)) params.set('period', filters.period)
+  if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (Number.isInteger(filters.offset) && filters.offset >= 0) params.set('offset', String(filters.offset))
+  return callLocalApi(`/api/timeline?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:discover', async (event, section) => {
+  assertTrustedSender(event)
+  const routes = { screenshots: 'screenshots', graph: 'graph', projects: 'projects', activity: 'activity', versions: 'versions', declutter: 'declutter', rediscovery: 'rediscovery', favorites: 'favorites' }
+  if (typeof section !== 'string' || !Object.hasOwn(routes, section)) throw new Error('Choose a valid discovery view.')
+  return callLocalApi(`/api/discover/${routes[section]}`)
+})
+
+ipcMain.handle('recallx:list-collections', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/collections')
+})
+
+ipcMain.handle('recallx:create-collection', async (event, collection) => {
+  assertTrustedSender(event)
+  if (!collection || typeof collection.name !== 'string' || typeof collection.query !== 'string') throw new Error('A collection name and search phrase are required.')
+  const body = {
+    name: collection.name.trim().slice(0, 60),
+    query: collection.query.trim().slice(0, 300),
+    sort: ['relevance', 'recent', 'name'].includes(collection.sort) ? collection.sort : 'relevance',
+  }
+  const savedFilters = {}
+  if (collection.filters && typeof collection.filters === 'object') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(collection.filters.modifiedAfter || '')) savedFilters.modifiedAfter = collection.filters.modifiedAfter
+    if (/^\d{4}-\d{2}-\d{2}$/.test(collection.filters.modifiedBefore || '')) savedFilters.modifiedBefore = collection.filters.modifiedBefore
+    for (const key of ['minSizeBytes', 'maxSizeBytes']) if (Number.isSafeInteger(collection.filters[key]) && collection.filters[key] >= 0) savedFilters[key] = collection.filters[key]
+    if (typeof collection.filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(collection.filters.extension.replace(/^\./, ''))) savedFilters.extension = collection.filters.extension.replace(/^\./, '')
+  }
+  body.filters = savedFilters
+  if (typeof collection.folderId === 'string' && /^[\da-f]{32}$/i.test(collection.folderId)) body.folder_id = collection.folderId
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(collection.category)) body.category = collection.category
+  return callLocalApi('/api/collections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:delete-collection', async (event, collectionId) => {
+  assertTrustedSender(event)
+  if (typeof collectionId !== 'string' || !/^[\da-f]{32}$/i.test(collectionId)) throw new Error('Invalid collection.')
+  return callLocalApi(`/api/collections/${collectionId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:search-files', async (event, query, filters = {}) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  const params = new URLSearchParams({ q: query })
+  appendSearchFilters(params, filters)
+  return callLocalApi(`/api/search?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:search-feedback', async (event, query, fileId, rating) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || !query.trim() || query.length > 300 || !Number.isInteger(fileId) || fileId < 1 || ![-1, 1].includes(rating)) throw new Error('Invalid search feedback.')
+  return callLocalApi('/api/search/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: query.trim(), file_id: fileId, rating }) })
+})
+
+ipcMain.handle('recallx:search-suggestions', async (event, query) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  return callLocalApi(`/api/search/suggestions?q=${encodeURIComponent(query)}`)
+})
+
+ipcMain.handle('recallx:search-history', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/search/history')
+})
+
+ipcMain.handle('recallx:record-search-history', async (event, query) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  return callLocalApi('/api/search/history', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query }) })
+})
+
+ipcMain.handle('recallx:delete-search-history', async (event, historyId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(historyId) || historyId < 1) throw new Error('Invalid search history item.')
+  return callLocalApi(`/api/search/history/${historyId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:clear-search-history', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/search/history', { method: 'DELETE' })
+})
+
+async function indexedFileLocation(event, fileId) {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid file action.')
+  return callLocalApi(`/api/files/${fileId}/location`)
+}
+
+ipcMain.handle('recallx:open-file', async (event, fileId) => {
+  const { path: filePath, extension } = await indexedFileLocation(event, fileId)
+  if (!canOpenIndexedFile(extension)) throw new Error('RecallX blocks opening executable or unsupported file types. Reveal the file in its folder if you need to inspect it.')
+  const error = await shell.openPath(filePath)
+  if (error) throw new Error(error)
+  quickSearchWindow?.hide()
+  return true
+})
+
+ipcMain.handle('recallx:reveal-file', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  shell.showItemInFolder(filePath)
+  quickSearchWindow?.hide()
+  return true
+})
+
+ipcMain.handle('recallx:copy-file-path', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  clipboard.writeText(filePath)
+  return true
+})
+
+ipcMain.handle('recallx:copy-file-text', async (event, fileId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid file action.')
+  const { text } = await callLocalApi(`/api/files/${fileId}/text`)
+  clipboard.writeText(typeof text === 'string' ? text : '')
+  return true
+})
+
+ipcMain.handle('recallx:file-annotation', async (event, fileId, annotation) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1 || !annotation || typeof annotation !== 'object') throw new Error('Invalid file annotation.')
+  const body = { pinned: Boolean(annotation.pinned), tags: Array.isArray(annotation.tags) ? annotation.tags.filter(tag => typeof tag === 'string').slice(0, 12).map(tag => tag.slice(0, 24)) : [], note: typeof annotation.note === 'string' ? annotation.note.slice(0, 1000) : '' }
+  return callLocalApi(`/api/files/${fileId}/annotation`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+})
+
+ipcMain.handle('recallx:move-to-trash', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: path.basename(filePath) })
+  if (answer.response !== 0) return false
+  await shell.trashItem(filePath)
+  await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:semantic-search', async (event, query, filters = {}) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  const params = new URLSearchParams({ q: query })
+  appendSearchFilters(params, filters)
+  return callLocalApi(`/api/semantic/search?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:hybrid-search', async (event, query, filters = {}) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.length > 300) throw new Error('Search must be 300 characters or fewer.')
+  const params = new URLSearchParams({ q: query })
+  appendSearchFilters(params, filters)
+  return callLocalApi(`/api/hybrid/search?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:answer-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/answers/status')
+})
+
+ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, history = []) => {
+  assertTrustedSender(event)
+  if (typeof query !== 'string' || query.trim().length < 1 || query.length > 300) throw new Error('Ask a question up to 300 characters long.')
+  const body = { query: query.trim() }
+  if (Array.isArray(history)) body.history = history.filter(turn => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8).map(turn => ({ role: turn.role, content: turn.content.slice(0, 2000) }))
+  if (filters && typeof filters === 'object') {
+    if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
+    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) body.category = filters.category
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) body.modified_after = filters.modifiedAfter
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) body.modified_before = filters.modifiedBefore
+    if (Number.isSafeInteger(filters.minSizeBytes) && filters.minSizeBytes >= 0) body.min_size = filters.minSizeBytes
+    if (Number.isSafeInteger(filters.maxSizeBytes) && filters.maxSizeBytes >= 0) body.max_size = filters.maxSizeBytes
+    if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) body.extension = filters.extension.replace(/^\./, '')
+    if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) body.file_ids = filters.fileIds.filter(fileId => Number.isInteger(fileId) && fileId > 0)
+  }
+  return callLocalApi('/api/answers', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+})
+
+ipcMain.handle('recallx:semantic-status', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/semantic/status')
+})
+
+ipcMain.handle('recallx:start-semantic-index', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/semantic/index', { method: 'POST' })
+})
+
+ipcMain.handle('recallx:semantic-index-job', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid semantic indexing job.')
+  return callLocalApi(`/api/semantic/index/${jobId}`)
+})
+
+ipcMain.handle('recallx:file-preview', async (event, fileId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid image preview request.')
+  let response
+  try { response = await fetch(`${apiUrl}/api/files/${fileId}/preview`, { headers: apiHeaders() }) }
+  catch { throw new Error('RecallX could not reach the local image preview.') }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.detail || 'This image preview is unavailable.')
+  }
+  const type = response.headers.get('content-type') || 'application/octet-stream'
+  if (type.includes('application/json')) return { kind: 'document', ...(await response.json()) }
+  if (!/^(image\/(png|jpeg|webp)|audio\/(mpeg|wav|mp4|ogg|flac)|video\/(mp4|webm|quicktime|x-matroska))$/.test(type)) throw new Error('RecallX received an unsupported preview type.')
+  const bytes = Buffer.from(await response.arrayBuffer())
+  const maxBytes = type.startsWith('image/') ? 16 * 1024 * 1024 : 128 * 1024 * 1024
+  if (bytes.length > maxBytes) throw new Error('This media file is too large to preview in RecallX.')
+  return { kind: type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'audio', dataUrl: `data:${type};base64,${bytes.toString('base64')}`, mimeType: type }
+})
+
+ipcMain.handle('recallx:find-similar-images', async (event, fileId, folderId) => {
+  assertTrustedSender(event)
+  if (!Number.isInteger(fileId) || fileId < 1) throw new Error('Invalid visual search request.')
+  const params = new URLSearchParams()
+  if (typeof folderId === 'string' && /^[\da-f]{32}$/i.test(folderId)) params.set('folder_id', folderId)
+  return callLocalApi(`/api/visual/similar/${fileId}?${params.toString()}`)
+})
+
+ipcMain.handle('recallx:select-folder', async event => {
+  assertTrustedSender(event)
+  const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
+  if (result.canceled || !result.filePaths[0]) return null
+  const folderPath = result.filePaths[0]
+  const folderId = randomUUID()
+  selectedFolders.set(folderId, folderPath)
+  return { folderId, name: path.basename(folderPath) || path.parse(folderPath).root.replace(/[\\/]+$/, '') || 'Drive' }
+})
+
+ipcMain.handle('recallx:start-scan', async (event, folderId) => {
+  assertTrustedSender(event)
+  const folderPath = selectedFolders.get(folderId)
+  if (!folderPath) throw new Error('Choose the folder again to start a new scan.')
+  return callLocalApi('/api/scans', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_path: folderPath }),
+  })
+})
+
+ipcMain.handle('recallx:get-scan', async (event, scanId) => {
+  assertTrustedSender(event)
+  if (typeof scanId !== 'string' || !/^[\da-f]{32}$/i.test(scanId)) throw new Error('Invalid scan request.')
+  return callLocalApi(`/api/scans/${scanId}`)
+})
+
+ipcMain.handle('recallx:cancel-scan', async (event, scanId) => {
+  assertTrustedSender(event)
+  if (typeof scanId !== 'string' || !/^[\da-f]{32}$/i.test(scanId)) throw new Error('Invalid scan request.')
+  return callLocalApi(`/api/scans/${scanId}`, { method: 'DELETE' })
+})
+
+function createWindow({ show = true } = {}) {
+  const window = new BrowserWindow({
+    width: 1440,
+    height: 960,
+    minWidth: 800,
+    minHeight: 650,
+    backgroundColor: '#f4f3ef',
+    show,
+    title: 'RecallX',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  })
+  mainWindow = window
+  window.on('close', event => {
+    if (!isQuitting) {
+      event.preventDefault()
+      window.hide()
+    }
+  })
+
+  window.webContents.setWindowOpenHandler(({ url }) => allowTrustedExternal(url))
+  window.webContents.on('will-navigate', (event, destination) => {
+    const trustedDestination = process.argv.includes('--dev-server')
+      ? (() => { try { return new URL(destination).origin === 'http://127.0.0.1:5173' } catch { return false } })()
+      : (() => { try { const url = new URL(destination); return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '..', 'dist', 'index.html') } catch { return false } })()
+    if (trustedDestination) return
+    event.preventDefault()
+  })
+
+  if (process.argv.includes('--dev-server')) {
+    window.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173')
+  } else {
+    window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  }
+  return window
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function showQuickSearch() {
+  if (!quickSearchWindow || quickSearchWindow.isDestroyed()) {
+    quickSearchWindow = new BrowserWindow({
+      width: 780,
+      height: 620,
+      minWidth: 580,
+      minHeight: 420,
+      frame: false,
+      transparent: true,
+      backgroundColor: '#00000000',
+      hasShadow: true,
+      resizable: true,
+      maximizable: false,
+      minimizable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      title: 'RecallX Quick Recall',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.cjs'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    quickSearchWindow.webContents.setWindowOpenHandler(({ url }) => allowTrustedExternal(url))
+    quickSearchWindow.webContents.on('will-navigate', (event, destination) => {
+      const trustedDestination = process.argv.includes('--dev-server')
+        ? (() => { try { return new URL(destination).origin === 'http://127.0.0.1:5173' } catch { return false } })()
+        : (() => { try { const url = new URL(destination); return url.protocol === 'file:' && path.resolve(fileURLToPath(url)) === path.resolve(__dirname, '..', 'dist', 'index.html') } catch { return false } })()
+      if (trustedDestination) return
+      event.preventDefault()
+    })
+    if (process.argv.includes('--dev-server')) {
+      quickSearchWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173'}?quick-search=1`)
+    } else {
+      quickSearchWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query: { 'quick-search': '1' } })
+    }
+    quickSearchWindow.on('blur', () => {
+      if (quickSearchWindow && !quickSearchWindow.isDestroyed()) quickSearchWindow.hide()
+    })
+    quickSearchWindow.on('closed', () => { quickSearchWindow = null })
+  }
+  quickSearchWindow.show()
+  quickSearchWindow.focus()
+  const notify = () => {
+    if (quickSearchWindow && !quickSearchWindow.isDestroyed()) quickSearchWindow.webContents.send('recallx:quick-search-opened')
+  }
+  if (quickSearchWindow.webContents.isLoading()) quickSearchWindow.webContents.once('did-finish-load', notify)
+  else notify()
+}
+
+function createTray() {
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'recallx-icon.png')
+    : path.join(__dirname, '..', 'assets', 'recallx-icon.png')
+  const icon = nativeImage.createFromPath(iconPath)
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon.resize({ width: 16, height: 16 }))
+  tray.setToolTip('RecallX — private file search')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: 'Quick Recall', accelerator: quickSearchShortcut, click: showQuickSearch },
+    { label: 'Open RecallX', click: showMainWindow },
+    { type: 'separator' },
+    { label: 'Quit RecallX', click: () => { isQuitting = true; app.quit() } },
+  ]))
+  tray.on('click', showMainWindow)
+  tray.on('double-click', showMainWindow)
+}
+
+app.whenReady().then(async () => {
+  try {
+    installContentSecurityPolicy()
+    const preferences = readPreferences()
+    quickSearchShortcut = preferences.quickSearchShortcut
+    app.setLoginItemSettings({ openAtLogin: preferences.launchAtLogin, openAsHidden: true })
+    if (app.isPackaged) {
+      await startBundledApi()
+      if (process.argv.includes('--smoke-test')) {
+        const diagnostics = await callLocalApi('/api/system/diagnostics')
+        if (diagnostics.app !== 'RecallX') throw new Error('The bundled API returned an invalid diagnostic response.')
+        writeSmokeLog(`API OK ${diagnostics.api_version}`)
+        console.log(`RecallX packaged startup passed (${diagnostics.api_version}).`)
+        const smokeWindow = createWindow({ show: false })
+        smokeWindow.webContents.once('did-finish-load', () => { writeSmokeLog('UI OK'); app.quit() })
+        smokeWindow.webContents.once('did-fail-load', (_event, code, description) => {
+          writeSmokeLog(`FAIL UI ${code}: ${description}`)
+          console.error(`RecallX packaged UI failed to load (${code}): ${description}`)
+          app.exit(1)
+        })
+        return
+      }
+    }
+    createWindow()
+    createTray()
+    if (!globalShortcut.register(quickSearchShortcut, showQuickSearch)) {
+      quickSearchShortcut = 'CommandOrControl+Shift+Space'
+      globalShortcut.register(quickSearchShortcut, showQuickSearch)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'The local service could not start.'
+    if (process.argv.includes('--smoke-test')) { writeSmokeLog(`FAIL ${message}`); console.error(message); app.exit(1) }
+    else { dialog.showErrorBox('RecallX could not start', message); app.quit() }
+    return
+  }
+  app.on('activate', showMainWindow)
+})
+
+app.on('before-quit', () => {
+  isQuitting = true
+  globalShortcut.unregisterAll()
+  if (apiProcess && apiProcess.exitCode === null) apiProcess.kill()
+  if (apiToken) removeApiToken(apiToken)
+})
+
+app.on('window-all-closed', () => {
+  // RecallX stays available in the system tray until the user explicitly quits.
+})

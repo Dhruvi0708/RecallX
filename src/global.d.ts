@@ -108,6 +108,8 @@ interface RecallXAnswer {
   model_name: string
 }
 
+type RecallXAnswerStreamEvent = { type: 'sources'; sources: RecallXAnswerSource[]; model_name: string } | { type: 'delta'; text: string } | { type: 'error'; detail: string }
+
 interface RecallXFilePreview {
   kind: 'document' | 'image' | 'audio' | 'video'
   text?: string
@@ -149,6 +151,9 @@ interface RecallXExploreFile {
   modified_at: string
   kind?: string
   topics?: string[]
+  urls?: string[]
+  code_snippets?: string[]
+  table_detected?: boolean
 }
 
 interface RecallXGraphData {
@@ -170,6 +175,7 @@ interface RecallXProject {
 
 interface RecallXActivityEvent {
   id: number
+  file_id: number | null
   folder_id: string
   folder_name: string
   relative_path: string
@@ -179,7 +185,7 @@ interface RecallXActivityEvent {
 
 interface RecallXActivityData {
   events: RecallXActivityEvent[]
-  sessions: Array<{ started_at: string; ended_at: string; event_count: number; files: string[]; folder_name: string }>
+  sessions: Array<{ started_at: string; ended_at: string; event_count: number; files: string[]; file_ids: number[]; folder_name: string }>
   retention_limit: number
 }
 
@@ -217,6 +223,7 @@ interface RecallXPreferences {
 interface RecallXDesktopBridge {
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
+  addDroppedFolder: (file: File) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   listFolders: () => Promise<RecallXSavedFolder[]>
   getPrivacyReport: (offset?: number) => Promise<RecallXPrivacyReport>
   saveActivityPrivacy: (settings: { enabled: boolean; retentionDays: number }) => Promise<{ enabled: boolean; retention_days: number }>
@@ -266,6 +273,7 @@ interface RecallXDesktopBridge {
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
   getAnswerStatus: () => Promise<RecallXAnswerStatus>
   answerQuestion: (query: string, filters?: RecallXSearchFilters, history?: Array<{ role: 'user' | 'assistant'; content: string }>) => Promise<RecallXAnswer>
+  onAnswerStream: (callback: (event: RecallXAnswerStreamEvent) => void) => () => void
   getFilePreview: (fileId: number) => Promise<RecallXFilePreview>
   findSimilarImages: (fileId: number, folderId?: string) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>

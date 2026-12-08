@@ -1,8 +1,9 @@
-const { contextBridge, ipcRenderer } = require('electron')
+const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('recallx', {
   checkApi: () => ipcRenderer.invoke('recallx:check-api'),
   selectFolder: () => ipcRenderer.invoke('recallx:select-folder'),
+  addDroppedFolder: file => ipcRenderer.invoke('recallx:add-dropped-folder', webUtils.getPathForFile(file)),
   listFolders: () => ipcRenderer.invoke('recallx:list-folders'),
   getPrivacyReport: offset => ipcRenderer.invoke('recallx:privacy-report', offset),
   saveActivityPrivacy: settings => ipcRenderer.invoke('recallx:privacy-activity', settings),
@@ -53,6 +54,11 @@ contextBridge.exposeInMainWorld('recallx', {
   hybridSearch: (query, filters) => ipcRenderer.invoke('recallx:hybrid-search', query, filters),
   getAnswerStatus: () => ipcRenderer.invoke('recallx:answer-status'),
   answerQuestion: (query, filters, history) => ipcRenderer.invoke('recallx:answer-question', query, filters, history),
+  onAnswerStream: callback => {
+    const listener = (_event, payload) => callback(payload)
+    ipcRenderer.on('recallx:answer-stream', listener)
+    return () => ipcRenderer.removeListener('recallx:answer-stream', listener)
+  },
   getSemanticStatus: () => ipcRenderer.invoke('recallx:semantic-status'),
   startSemanticIndex: () => ipcRenderer.invoke('recallx:start-semantic-index'),
   getSemanticIndexJob: jobId => ipcRenderer.invoke('recallx:semantic-index-job', jobId),

@@ -1,28 +1,27 @@
-# Immersive website visual checklist
+# RecallX visual checklist
 
-Last implementation review: 2026-12-04. Items stay unchecked until the deployed or locally reachable page has been visually and interactively reviewed in a browser. The preview server ran in the coding environment, but Chrome on the desktop could not reach its loopback address; no visual item is marked verified.
+Status meanings: **Implemented** means present in source; **Build verified** means the production build passed; **Browser verified** means checked in the local browser for the listed behavior. A built bundle alone does not count as visual verification.
 
-## Components
-
-- [ ] R3F Memory Core with procedural glass-like geometry, pointer response and static fallback — implemented; browser verification pending.
-- [ ] Orbiting 3D document forms, interactive hover lighting and neural connections — implemented; browser verification pending.
-- [ ] Particle field, procedural geometry deformation and atmospheric light ribbons — implemented; browser verification pending.
-- [ ] GLSL aurora, pointer ripple, dissolving cursor trail and click wave — lightweight art-directed shader implemented; it is not a full Navier–Stokes fluid simulation; browser verification pending.
-- [ ] Scroll-activated file gathering, search moment, knowledge connection and privacy scenes — implemented; browser verification pending.
-- [ ] Draggable, searchable sample Memory Playground — implemented; browser verification pending.
-- [ ] Feature micro-visuals, cursor tilt, glass highlight and magnetic primary buttons — implemented; browser verification pending.
-- [ ] Persistent light/dark theme and effects toggle — implemented; browser verification pending.
-- [ ] Mobile layout, reduced-motion behavior, low-power rendering, offscreen/tab pause, WebGL fallback and resource cleanup — implemented; browser verification pending.
-- [ ] Actual desktop application spatial showcase with verified screenshots — not implemented; no genuine screenshots are available in the repository, and the illustrative mock UI was removed.
-- [ ] Full-screen fluid refraction of underlying page content and fluid-style custom pointer trail — partial; the current shader draws a dissolving light trail and ripples in its own atmospheric layer.
-- [ ] Independent mobile-device and browser-compatibility review — pending.
-- [ ] Vercel preview deployment, download endpoint and release asset verification — pending deployment/release.
-
-## Required browser review
-
-1. Run `npm run website:dev` on a machine where the browser can reach the Vite server, or deploy a Vercel preview.
-2. Inspect `/`, `/features`, `/demo` and `/download` in desktop and mobile widths.
-3. Confirm visible 3D geometry and shader fallback; test pointer movement, orbit-file hover, Memory Playground drag/search, theme/effects toggles and keyboard focus.
-4. Emulate reduced motion and disable WebGL; confirm all content and navigation remain usable.
-5. Open a real GitHub release before validating installer links and checksum display.
-6. Check a production browser performance trace before publishing performance claims.
+| Area | Status | Notes |
+| --- | --- | --- |
+| Brand mark, wordmark, theme-specific mark, favicon and social preview SVG | Implemented | Website assets are in `website/public/brand`; application PNG and Windows ICO are in `assets`. |
+| Dark/light website theme | Implemented | Theme toggle and both palettes are present; live browser verification is pending because the local preview cannot be reached by the in-app browser. |
+| Interactive WebGL2 aurora and pointer velocity | Implemented | Dye seeding, advection, pressure projection, curl force and click ripple are in the engine. |
+| WebGL aurora visible on current desktop preview | Not verified | Production build passes, but this pass could not establish a live browser connection to the local preview. |
+| Slow/fast/circular pointer fluid comparison | Not verified | Need controlled interaction checks and screenshots. |
+| Aurora over text/buttons without blocking | Implemented | Canvas is pointer-transparent and uses window-level pointer events; detailed browser acceptance remains outstanding. |
+| Reduced-motion and unsupported-GPU fallbacks | Implemented | Reduced motion renders a static seeded field; unsupported WebGL receives CSS atmosphere. Needs browser verification. |
+| 3D Living Memory Core | Implemented | Lazy-loaded React Three Fiber scene with organic geometry, glass, internal paths, particles and floating objects. |
+| Core composition and hero headline | Implemented | Current hero composition and Memory Core are in source; this pass could not establish a live browser connection to verify the render. |
+| Floating memory hover/drag behavior | Implemented | Present in scene source; hover/drag acceptance not verified. |
+| Storytelling sections and sample search | Implemented | Five scroll scenes, sample search, interactive playground, privacy and setup sections. |
+| Premium bento feature showcase | Implemented | Eleven feature cards, including Privacy Control Center; product status labels remain intentionally honest. |
+| Interactive Memory Playground | Implemented | Search, graph, timeline, preview, sample AI answer and sample OCR use clearly labeled fictional records; browser acceptance remains pending. |
+| Reco companion | Implemented | Eight visual moods and sample-search responses are wired; browser and reduced-motion acceptance remain pending. |
+| Cinematic intro particle burst | Implemented | Intro event now triggers the canvas wordmark burst; live visual acceptance remains pending. |
+| Responsive/mobile rendering | Not verified | Responsive rules exist; mobile and tablet browser pass outstanding. |
+| Keyboard, contrast, reduced-motion acceptance | Not verified | Semantic controls and focus styles exist; needs systematic accessibility pass. |
+| Production website build | Build verified | `npm run website:build` passes; chunk-size warning remains for the 3D scene. |
+| Raster brand exports, animated/system-tray marks, Open Graph raster and macOS ICNS | Not started | Website currently ships SVG social/brand assets and app PNG/ICO; further export assets are not present. |
+| Desktop application UI redesign | In progress | A new pearl/lavender/indigo palette and onboarding styling are in source; full per-screen polish and browser/device verification remain. |
+| Product screenshots/video | Not started | No genuine app screenshots or release video assets were available; do not substitute fabricated screenshots. |

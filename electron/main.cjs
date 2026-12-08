@@ -518,11 +518,47 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
     if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) body.extension = filters.extension.replace(/^\./, '')
     if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) body.file_ids = filters.fileIds.filter(fileId => Number.isInteger(fileId) && fileId > 0)
   }
-  return callLocalApi('/api/answers', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+  let response
+  try {
+    response = await fetch(`${apiUrl}/api/answers/stream`, { method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
+  } catch { throw new Error('RecallX’s local service is unavailable. Start the API and try again.') }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(data.detail || 'The local service could not answer that question.')
+  }
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let sources = []
+  let modelName = 'qwen2.5:1.5b-instruct'
+  let answer = ''
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() || ''
+    for (const line of lines) {
+      if (!line.trim()) continue
+      const item = JSON.parse(line)
+      if (item.type === 'sources') {
+        sources = Array.isArray(item.sources) ? item.sources : []
+        modelName = typeof item.model_name === 'string' ? item.model_name : modelName
+        event.sender.send('recallx:answer-stream', { type: 'sources', sources, model_name: modelName })
+      } else if (item.type === 'delta' && typeof item.text === 'string') {
+        answer += item.text
+        event.sender.send('recallx:answer-stream', { type: 'delta', text: item.text })
+      } else if (item.type === 'done' && typeof item.answer === 'string') {
+        answer = item.answer
+      } else if (item.type === 'error') {
+        event.sender.send('recallx:answer-stream', { type: 'error', detail: item.detail })
+        throw new Error(item.detail || 'The local model could not answer this question.')
+      }
+    }
+  }
+  if (buffer.trim()) {
+    const item = JSON.parse(buffer)
+    if (item.type === 'done' && typeof item.answer === 'string') answer = item.answer
+    if (item.type === 'error') throw new Error(item.detail || 'The local model could not answer this question.')
+  }
+  return { answer, sources, model_name: modelName }
 })
 
 ipcMain.handle('recallx:semantic-status', async event => {
@@ -576,6 +612,19 @@ ipcMain.handle('recallx:select-folder', async event => {
   const folderId = randomUUID()
   selectedFolders.set(folderId, folderPath)
   return { folderId, name: path.basename(folderPath) || path.parse(folderPath).root.replace(/[\\/]+$/, '') || 'Drive' }
+})
+
+ipcMain.handle('recallx:add-dropped-folder', async (event, folderPath) => {
+  assertTrustedSender(event)
+  if (typeof folderPath !== 'string' || folderPath.length > 4096 || !path.isAbsolute(folderPath)) throw new Error('Drop a folder from your computer to add it.')
+  const resolvedPath = await fs.promises.realpath(folderPath)
+  const info = await fs.promises.stat(resolvedPath)
+  if (!info.isDirectory()) throw new Error('RecallX can add folders. Choose a folder rather than an individual file.')
+  return callLocalApi('/api/scans', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ folder_path: resolvedPath }),
+  })
 })
 
 ipcMain.handle('recallx:start-scan', async (event, folderId) => {

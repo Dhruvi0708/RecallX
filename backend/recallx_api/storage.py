@@ -1127,11 +1127,13 @@ def run_plugin_search(plugin_id: str, action_id: str) -> list[dict[str, object]]
 def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT e.id, e.folder_id, d.name AS folder_name, e.relative_path, e.event_type, e.observed_at "
-            "FROM activity_events e JOIN folders d ON d.id=e.folder_id ORDER BY e.observed_at DESC LIMIT ?",
+            "SELECT e.id, e.folder_id, d.name AS folder_name, e.relative_path, e.event_type, e.observed_at, f.id AS file_id "
+            "FROM activity_events e JOIN folders d ON d.id=e.folder_id "
+            "LEFT JOIN files f ON f.folder_id=e.folder_id AND f.relative_path=e.relative_path "
+            "ORDER BY e.observed_at DESC LIMIT ?",
             (max(1, min(limit, 1000)),),
         ).fetchall()
-    return [{"id": int(row["id"]), "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
+    return [{"id": int(row["id"]), "file_id": int(row["file_id"]) if row["file_id"] is not None else None, "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
              "relative_path": str(row["relative_path"]), "event_type": str(row["event_type"]),
              "observed_at": str(row["observed_at"])} for row in rows]
 
