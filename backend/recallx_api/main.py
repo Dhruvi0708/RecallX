@@ -8,6 +8,7 @@ import sqlite3
 import os
 import json
 import re
+import hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from collections import Counter, defaultdict
@@ -26,12 +27,13 @@ from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
 from recallx_api.visual_search import (
-    CLIP_APPROX_DOWNLOAD_BYTES, CLIP_IMAGE_MODEL, CLIP_TEXT_MODEL, ModelDownloadCancelled as VisualDownloadCancelled,
+    CLIP_APPROX_DOWNLOAD_BYTES, CLIP_IMAGE_MODEL, CLIP_INDEX_MODEL, CLIP_TEXT_MODEL, ModelDownloadCancelled as VisualDownloadCancelled,
     clear_visual_model_cache, clip_image_embedding, clip_text_embedding, download_clip_models,
     hash_distance, perceptual_hash, prepare_clip_models,
     visual_model_cache_bytes, visual_model_cache_path, visual_models_available,
 )
 from recallx_api import transcription
+from recallx_api.knowledge_graph import build_knowledge_graph
 from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query, configure_runtime
 from recallx_api import text_extraction
 from recallx_api.storage import (
@@ -270,7 +272,7 @@ def _queue_enabled_model_refresh() -> None:
             active = any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _visual_jobs.values())
             if not active:
                 job_id = uuid.uuid4().hex
-                totals = visual_index_totals(CLIP_IMAGE_MODEL)
+                totals = visual_index_totals(CLIP_INDEX_MODEL)
                 _visual_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Refreshing new images", "indexed_files": totals["indexed_files"], "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(), "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event()}
                 threading.Thread(target=_run_visual_index, args=(job_id, False), daemon=True, name="recallx-visual-refresh").start()
     if preferences.get("transcription_enabled") and transcription.model_is_downloaded() and importlib.util.find_spec("faster_whisper"):
@@ -342,12 +344,12 @@ def _run_visual_index(job_id: str, confirmed_download: bool) -> None:
             return
         prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
         set_local_model_preference("visual_search_enabled", True)
-        totals = visual_index_totals(CLIP_IMAGE_MODEL)
+        totals = visual_index_totals(CLIP_INDEX_MODEL)
         job.update(status="indexing", phase="Indexing local images", total_files=totals["total_files"], indexed_files=totals["indexed_files"])
         last_id = 0
         failed = 0
         while not cancel_event.is_set():
-            batch = visual_files_to_index(CLIP_IMAGE_MODEL, last_id, limit=8)
+            batch = visual_files_to_index(CLIP_INDEX_MODEL, last_id, limit=8)
             if not batch:
                 break
             for item in batch:
@@ -364,15 +366,15 @@ def _run_visual_index(job_id: str, confirmed_download: bool) -> None:
                             continue
                         image.verify()
                     vector = clip_image_embedding(str(item["path"]))
-                    save_visual_embedding(file_id, CLIP_IMAGE_MODEL, str(item["source_hash"]), vector)
+                    save_visual_embedding(file_id, CLIP_INDEX_MODEL, str(item["source_hash"]), vector)
                 except Exception:
                     failed += 1
-                totals = visual_index_totals(CLIP_IMAGE_MODEL)
+                totals = visual_index_totals(CLIP_INDEX_MODEL)
                 job.update(indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
         if cancel_event.is_set():
             job.update(status="cancelled", phase="Image indexing cancelled")
         else:
-            totals = visual_index_totals(CLIP_IMAGE_MODEL)
+            totals = visual_index_totals(CLIP_INDEX_MODEL)
             job.update(status="complete", phase="Image search is ready", indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
     except VisualDownloadCancelled:
         job.update(status="cancelled", phase="Model download cancelled")
@@ -461,7 +463,7 @@ def _visual_query_results(
     try:
         prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
         return visual_embedding_search(
-            CLIP_IMAGE_MODEL, clip_text_embedding(query), folder_id, dominant_color=dominant_color,
+            CLIP_INDEX_MODEL, clip_text_embedding(query), folder_id, dominant_color=dominant_color,
             modified_after=modified_after, modified_before=modified_before, min_size=min_size,
             max_size=max_size, extension=extension, file_ids=file_ids,
         )
@@ -637,7 +639,7 @@ def get_local_model_storage() -> dict[str, object]:
         size_bytes = 0
     ollama = local_answer_status()
     preferences = get_local_model_preferences()
-    visual_totals = visual_index_totals(CLIP_IMAGE_MODEL)
+    visual_totals = visual_index_totals(CLIP_INDEX_MODEL)
     transcript_totals = transcription_index_totals(transcription.MODEL_NAME)
     return {"model_name": MODEL_NAME, "cache_path": str(cache), "cache_bytes": size_bytes,
             "downloaded": size_bytes > 0, "semantic_status": get_semantic_status()["status"],
@@ -683,7 +685,7 @@ def start_visual_index(request: LocalModelActionRequest, background_tasks: Backg
             if active:
                 return {"job_id": str(active["job_id"])}
             job_id = uuid.uuid4().hex
-            totals = visual_index_totals(CLIP_IMAGE_MODEL)
+            totals = visual_index_totals(CLIP_INDEX_MODEL)
             _visual_jobs[job_id] = {
                 "job_id": job_id, "status": "queued", "phase": "Queued", "indexed_files": totals["indexed_files"],
                 "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(),
@@ -695,7 +697,7 @@ def start_visual_index(request: LocalModelActionRequest, background_tasks: Backg
 
 @app.get("/api/visual/status", tags=["visual search"])
 def visual_search_status() -> dict[str, object]:
-    totals = visual_index_totals(CLIP_IMAGE_MODEL)
+    totals = visual_index_totals(CLIP_INDEX_MODEL)
     return {"model_name": CLIP_IMAGE_MODEL, "text_model_name": CLIP_TEXT_MODEL,
             "downloaded": visual_models_available(), "cache_bytes": visual_model_cache_bytes(),
             "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES, **totals}
@@ -974,28 +976,8 @@ def discover_screenshots() -> dict[str, object]:
 
 @app.get("/api/discover/graph", tags=["knowledge graph"])
 def discover_graph() -> dict[str, object]:
-    files = [item for item in explore_files(500) if item["text"].strip() or item["category"] == "Image"][:140]
-    documents = []
-    term_sets: list[set[str]] = []
-    for item in files:
-        terms = set(_explore_terms(f"{item['name']} {item['relative_path']} {item['text']}", 80))
-        term_sets.append(terms)
-        documents.append({key: item[key] for key in ("file_id", "folder_id", "folder_name", "name", "relative_path", "category", "modified_at")})
-        documents[-1]["topics"] = sorted(terms)[:4]
-    edges = []
-    for left in range(len(files)):
-        for right in range(left + 1, len(files)):
-            shared = term_sets[left] & term_sets[right]
-            if not shared:
-                continue
-            union = term_sets[left] | term_sets[right]
-            score = len(shared) / max(1, len(union))
-            same_folder = files[left]["folder_id"] == files[right]["folder_id"]
-            score += 0.08 if same_folder else 0
-            if score >= 0.13:
-                edges.append({"source": int(files[left]["file_id"]), "target": int(files[right]["file_id"]), "strength": round(min(1, score), 3), "reasons": sorted(shared)[:4]})
-    edges.sort(key=lambda item: float(item["strength"]), reverse=True)
-    return {"nodes": documents, "edges": edges[:500], "generated_at": datetime.now(timezone.utc).isoformat()}
+    graph = build_knowledge_graph(explore_files(1600), max_nodes=350, max_edges=1200)
+    return {**graph, "generated_at": datetime.now(timezone.utc).isoformat(), "evidence_policy": "Edges require shared named entities or topic evidence; same-folder context is labeled separately."}
 
 
 @app.get("/api/discover/projects", tags=["project discovery"])
@@ -1064,8 +1046,10 @@ def discover_projects() -> list[dict[str, object]]:
         vocabulary = Counter(term for item in members for term in _explore_terms(f"{item['name']} {item['text']}", 8))
         topics = [term for term, _ in vocabulary.most_common(5)]
         name = " · ".join(term.title() for term in topics[:2]) or "Related workspace"
+        identity_basis = "|".join([*(str(value) for value in sorted({str(item["folder_id"]) for item in members})), *topics[:3]])
+        stable_identity = hashlib.sha256(identity_basis.casefold().encode("utf-8")).hexdigest()[:20]
         projects.append({
-            "id": "topic:" + ",".join(str(value) for value in sorted(member_ids)), "name": name,
+            "id": f"topic:{stable_identity}", "name": name,
             "folder_name": f"{len({item['folder_name'] for item in members})} folders", "summary": ", ".join(topics),
             "file_count": len(members), "updated_at": max(str(item["modified_at"]) for item in members), "topics": topics,
             "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
@@ -1762,6 +1746,14 @@ def preview_indexed_file(file_id: int):
         return preview
     except (OSError, ValueError, RuntimeError) as error:
         raise HTTPException(status_code=404, detail="The indexed image could not be opened.") from error
+
+
+@app.get("/api/files/{file_id}/transcript", tags=["library"])
+def get_media_transcript(file_id: int) -> dict[str, object]:
+    transcript = media_transcript(file_id)
+    if transcript is None:
+        raise HTTPException(status_code=404, detail="No current local transcript is available for this file.")
+    return transcript
 
 
 @app.get("/api/files/{file_id}/location", tags=["library"])

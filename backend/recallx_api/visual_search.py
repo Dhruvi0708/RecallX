@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import threading
+import json
+import hashlib
 
 import numpy as np
 
@@ -16,6 +18,7 @@ CLIP_TEXT_MODEL = "Qdrant/clip-ViT-B-32-text"
 CLIP_DIMENSIONS = 512
 CLIP_VISION_REVISION = "e0c24ed0fa57fa3e4f97f30de74c51d944036ace"
 CLIP_TEXT_REVISION = "7daff83d82d00503801dee6a3cf86a330761b98d"
+CLIP_INDEX_MODEL = f"{CLIP_IMAGE_MODEL}@{CLIP_VISION_REVISION}+{CLIP_TEXT_REVISION}"
 CLIP_VISION_SHA256 = "c68d3d9a200ddd2a8c8a5510b576d4c94d1ae383bf8b36dd8c084f94e1fb4d63"
 CLIP_TEXT_SHA256 = "4dbe762b11e36488304471e439cde89da053ad7acaddbf9e096745d142ec8d8b"
 CLIP_APPROX_DOWNLOAD_BYTES = 606_000_000
@@ -49,9 +52,28 @@ def visual_model_cache_bytes() -> int:
 def visual_models_available() -> bool:
     root = visual_model_cache_path()
     try:
-        return all((root / f"clip-vit-b-32-{kind}" / "model.onnx").is_file() for kind in ("vision", "text"))
+        for kind, repo, revision, expected in (
+            ("vision", CLIP_IMAGE_MODEL, CLIP_VISION_REVISION, CLIP_VISION_SHA256),
+            ("text", CLIP_TEXT_MODEL, CLIP_TEXT_REVISION, CLIP_TEXT_SHA256),
+        ):
+            directory = root / f"clip-vit-b-32-{kind}"
+            marker = json.loads((directory / ".recallx-model.json").read_text(encoding="utf-8"))
+            if marker != {"model": repo, "revision": revision, "sha256": expected} or not (directory / "model.onnx").is_file():
+                return False
+        return True
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _verified_model(path: Path, expected: str) -> bool:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as model_file:
+            for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
+                digest.update(chunk)
     except OSError:
         return False
+    return digest.hexdigest() == expected
 
 
 class ModelDownloadCancelled(Exception):
@@ -60,7 +82,6 @@ class ModelDownloadCancelled(Exception):
 
 def download_clip_models(progress, cancel_event: threading.Event) -> None:
     """Fetch pinned model snapshots with cancellation and SHA-256 verification."""
-    import hashlib
     from huggingface_hub import snapshot_download
     from huggingface_hub.utils import tqdm as hub_tqdm
 
@@ -84,19 +105,20 @@ def download_clip_models(progress, cancel_event: threading.Event) -> None:
         if cancel_event.is_set():
             raise ModelDownloadCancelled("Model download cancelled.")
         destination = root / f"clip-vit-b-32-{kind}"
+        (destination / ".recallx-model.json").unlink(missing_ok=True)
         snapshot_download(
             repo_id=repo, revision=revision, local_dir=str(destination), allow_patterns=patterns,
             max_workers=2, tqdm_class=ProgressBar,
         )
-        digest = hashlib.sha256()
-        with (destination / "model.onnx").open("rb") as model_file:
-            for chunk in iter(lambda: model_file.read(1024 * 1024), b""):
-                digest.update(chunk)
-                if cancel_event.is_set():
-                    raise ModelDownloadCancelled("Model download cancelled.")
-        if digest.hexdigest() != expected_hash:
+        if cancel_event.is_set():
+            raise ModelDownloadCancelled("Model download cancelled.")
+        if not _verified_model(destination / "model.onnx", expected_hash):
             (destination / "model.onnx").unlink(missing_ok=True)
             raise ValueError(f"The downloaded {kind} model failed its SHA-256 integrity check.")
+        (destination / ".recallx-model.json").write_text(
+            json.dumps({"model": repo, "revision": revision, "sha256": expected_hash}, separators=(",", ":")),
+            encoding="utf-8",
+        )
         progress(0)
 
 
@@ -111,8 +133,11 @@ def prepare_clip_models(*, allow_download: bool, threads: int = 1):
         root = visual_model_cache_path()
         vision_path = root / "clip-vit-b-32-vision"
         text_path = root / "clip-vit-b-32-text"
-        if not (vision_path / "model.onnx").is_file() or not (text_path / "model.onnx").is_file():
+        if not visual_models_available():
             raise FileNotFoundError("The local CLIP model files are not installed.")
+        if not _verified_model(vision_path / "model.onnx", CLIP_VISION_SHA256) or not _verified_model(text_path / "model.onnx", CLIP_TEXT_SHA256):
+            clear_visual_model_cache()
+            raise ValueError("A local CLIP model failed its SHA-256 integrity check; remove it and download it again.")
         _image_encoder = ImageEmbedding(CLIP_IMAGE_MODEL, threads=max(1, min(2, threads)), specific_model_path=str(vision_path))
         _text_encoder = TextEmbedding(CLIP_TEXT_MODEL, threads=max(1, min(2, threads)), specific_model_path=str(text_path))
         return _image_encoder, _text_encoder
@@ -128,7 +153,10 @@ def clip_image_embedding(path: str | Path) -> np.ndarray:
     values = np.asarray(vector, dtype=np.float32).reshape(-1)
     if values.size != CLIP_DIMENSIONS or not np.isfinite(values).all():
         raise ValueError("The image encoder returned an invalid embedding.")
-    return values
+    norm = float(np.linalg.norm(values))
+    if norm <= 1e-12:
+        raise ValueError("The image encoder returned a zero embedding.")
+    return values / norm
 
 
 def clip_text_embedding(query: str) -> np.ndarray:
@@ -141,7 +169,10 @@ def clip_text_embedding(query: str) -> np.ndarray:
     values = np.asarray(vector, dtype=np.float32).reshape(-1)
     if values.size != CLIP_DIMENSIONS or not np.isfinite(values).all():
         raise ValueError("The text encoder returned an invalid embedding.")
-    return values
+    norm = float(np.linalg.norm(values))
+    if norm <= 1e-12:
+        raise ValueError("The text encoder returned a zero embedding.")
+    return values / norm
 
 
 def clear_visual_model_cache() -> int:

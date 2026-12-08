@@ -729,7 +729,15 @@ ipcMain.handle('recallx:file-preview', async (event, fileId) => {
   const bytes = Buffer.from(await response.arrayBuffer())
   const maxBytes = type.startsWith('image/') ? 16 * 1024 * 1024 : 128 * 1024 * 1024
   if (bytes.length > maxBytes) throw new Error('This media file is too large to preview in RecallX.')
-  return { kind: type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'audio', dataUrl: `data:${type};base64,${bytes.toString('base64')}`, mimeType: type }
+  const kind = type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : 'audio'
+  let transcript
+  if (kind === 'audio' || kind === 'video') {
+    try {
+      const transcriptResponse = await fetch(`${apiUrl}/api/files/${fileId}/transcript`, { headers: apiHeaders() })
+      if (transcriptResponse.ok) transcript = await transcriptResponse.json()
+    } catch {}
+  }
+  return { kind, dataUrl: `data:${type};base64,${bytes.toString('base64')}`, mimeType: type, ...(transcript ? { transcript } : {}) }
 })
 
 ipcMain.handle('recallx:find-similar-images', async (event, fileId, folderId) => {

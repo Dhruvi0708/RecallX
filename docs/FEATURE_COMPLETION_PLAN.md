@@ -68,7 +68,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 5. Universal File Preview — In progress
 
 - **Baseline:** extracted text and previews for supported formats, PDF/images/media, text/source, tables, timestamps, citations.
-- **Remaining:** improve legacy/OOXML fidelity, large-file bounded rendering, source location/highlight accuracy, unsupported/corrupt fallback, accessible navigation.
+- **Remaining:** improve legacy/OOXML fidelity, large-file bounded rendering, source location/highlight accuracy, unsupported/corrupt fallback, accessible navigation. Audio previews now load transcript segments when available and expose timestamp buttons that seek the player.
 - **Likely files:** `backend/recallx_api/text_extraction.py`, `main.py`, `scanner.py`; `src/App.tsx`, styles/types and preview tests.
 - **Risks/dependencies:** true Office layout fidelity may require optional local converters; malicious files must stay bounded and must not be executed.
 - **Acceptance:** each supported format has a documented extraction/preview contract; corrupted and oversized fixtures fail safely; navigation maps to correct page/slide/sheet/time when available; no whole-file unbounded renderer allocation.
@@ -77,20 +77,22 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 6. Screenshot Intelligence — In progress
 
 - **Baseline:** OCR, OCR region references, heuristic categories/topics, perceptual similarity, coarse colors, persistent pins/tags.
-- **Remaining:** local semantic image embeddings/object retrieval if practical, OCR quality/references, collection persistence, large image resource bounds.
+- **Remaining:** local semantic image embeddings/object retrieval if practical, OCR quality/references, collection persistence, large image resource bounds. CLIP model cache artifacts are pinned to revision and SHA-256 markers, incomplete/unverified files are rejected, and stored/query embeddings are unit-normalized; actual weights and inference remain unverified because this environment could not reach the model host.
 - **Likely files:** `backend/recallx_api/visual_search.py`, scanner, storage, main; renderer screenshot views and tests.
 - **Risks/dependencies:** local vision models add download, packaging, license, and memory cost; image parser attack surface.
 - **Acceptance:** OCR and visual features degrade gracefully without optional models; all state persists after restart; benchmark/resource limits documented; model selection stays on-device.
 - **Tests/manual:** OCR/collection/visual-index fixtures; representative screenshot searches and optional model workflow on Windows.
 
-### 7. Personal Knowledge Graph — In progress
+### 7. Personal Knowledge Graph — Automated core implemented; manual checks pending
 
-- **Baseline:** local topic/folder links, graph view, filtering, keyboard-open, JSON export.
-- **Remaining:** meaningful local entity relations, relevance evaluation, large graph rendering and interaction accessibility.
-- **Likely files:** `backend/recallx_api/main.py`, storage/extraction, renderer graph and graph tests.
-- **Risks/dependencies:** entity extraction may require model/dependency review; avoid relationships that expose private content in logs.
-- **Acceptance:** edges have explainable evidence and bounded result sizes; nodes map to valid indexed files; export schema documented and contains only user-requested local metadata.
-- **Tests/manual:** deterministic graph fixtures, export tests, keyboard/pointer and large graph UI checks.
+- **Baseline:** local graph view, filtering, keyboard-open, JSON export, pointer panning and topic/folder context.
+- **Completed in this pass:** conservative local extraction of names, acronyms, URLs and emails; entity/topic edges with explicit reasons and confidence; bounded nodes/edges; entity-aware graph filtering and API evidence policy.
+- **Remaining:** visual assessment and keyboard/pointer checks in Electron, large-library responsiveness, export workflow review, and relevance review on a representative private library.
+- **Risks/dependencies:** name extraction is heuristic and can miss entities or misidentify proper nouns; file contents stay local and are not emitted in edge reasons.
+- **Acceptance:** edges cite shared evidence, output is bounded and deterministic, and emitted node IDs map to indexed records.
+- **Tests/manual:** deterministic fixtures and API response tests pass; Windows keyboard/pointer, export, and 350-node rendering checks remain.
+
+**Graph export shape:** `nodes[]` contains indexed file metadata plus `topics[]` and `entities[]`; `edges[]` contains source/target file IDs, confidence/strength, relationship type, shared labels and human-readable reasons. Exports are generated client-side from the currently visible filtered graph and contain no document text.
 
 ### 8. Automatic Project Discovery — In progress
 
@@ -149,7 +151,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 14. Additional Content Support — In progress
 
 - **Baseline:** bounded ZIP/EPUB, email/bookmark exports, OCR and sampled video OCR, media preview.
-- **Remaining:** optional legacy Office extraction, local audio/video transcript, timestamp search, semantic frames, managed import, attachment/archive safety.
+- **Remaining:** optional legacy Office extraction, validation of local audio/video transcript and timestamp search on Windows, semantic frames, managed import, attachment extraction, and archive safety edge cases. Audio transcript references now carry seek timestamps; optional transcription artifacts require a matching SHA-256 manifest before reporting an installed model. Fake-engine coverage does not establish real-model transcription quality.
 - **Likely files:** scanner, `text_extraction.py`, visual search, storage/API, preview UI and fixture tests; package backend config.
 - **Risks/dependencies:** external binaries/model weights and licenses; archive/document bombs; do not extract arbitrary paths to disk.
 - **Acceptance:** supported formats and limits are explicit; malformed/hostile archives remain bounded and cannot escape memory/path limits; transcript timestamps navigate accurately; optional dependencies fail with clear fallback.

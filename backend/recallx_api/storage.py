@@ -924,7 +924,7 @@ def _search_files_uncached(
             "match_reasons": ["Matched your filters"] if metadata_only else _match_reasons(query, str(row["name"]), str(row["relative_path"]), str(row["text_content"]), fuzzy=fuzzy),
             "source_references": _source_references(
                 query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
-                "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Page",
+                "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Audio" if str(row["extension"]).upper() in {"MP3", "WAV", "M4A", "OGG", "FLAC"} else "Page",
             ),
         }
         for row in rows
@@ -988,6 +988,15 @@ def _source_references(query: str, text: str, page_texts: list[str], section_lab
     else:
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
         for paragraph_number, paragraph in enumerate(paragraphs, 1):
+            if section_label == "Audio":
+                for line in paragraph.splitlines():
+                    stamp = re.match(r"\[(\d{1,3}:\d{2}(?::\d{2})?)\]\s*(.*)", line)
+                    if stamp:
+                        line_terms = {term.casefold() for term in _WORD.findall(stamp.group(2))}
+                        score = sum(1 for term in terms if term in line_terms)
+                        if score:
+                            matches.append((score, f"Audio at {stamp.group(1)}"))
+                continue
             paragraph_terms = {term.casefold() for term in _WORD.findall(paragraph)}
             score = sum(1 for term in terms if term in paragraph_terms)
             if score:
@@ -1717,6 +1726,10 @@ def save_visual_embedding(file_id: int, model_name: str, source_hash: str, vecto
     values = np.asarray(vector, dtype="<f4").reshape(-1)
     if values.size != 512 or not np.isfinite(values).all():
         raise ValueError("The visual encoder returned an invalid embedding.")
+    norm = float(np.linalg.norm(values))
+    if norm <= 1e-12:
+        raise ValueError("The visual encoder returned a zero embedding.")
+    values = values / norm
     with _connect() as connection:
         current = connection.execute("SELECT content_hash, category FROM files WHERE id=?", (file_id,)).fetchone()
         if current is None or current["category"] != "Image" or current["content_hash"] != source_hash:
@@ -1799,6 +1812,10 @@ def save_media_transcript(
             return False
         transcript = connection.execute("SELECT base_text FROM media_transcripts WHERE file_id=?", (file_id,)).fetchone()
         base_text = str(transcript["base_text"]) if transcript is not None else str(row["text_content"])
+        timestamped_text = "\n".join(
+            f"[{int(max(0, float(segment.get('start', 0)))) // 60:02d}:{int(max(0, float(segment.get('start', 0)))) % 60:02d}] {str(segment.get('text', '')).strip()}"
+            for segment in segments if str(segment.get("text", "")).strip()
+        ) or transcript_text
         connection.execute(
             "INSERT INTO media_transcripts(file_id, source_hash, model_name, language, duration_seconds, transcript_text, segments_json, updated_at, base_text) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(file_id) DO UPDATE SET source_hash=excluded.source_hash, "
@@ -1809,7 +1826,7 @@ def save_media_transcript(
         )
         connection.execute(
             "UPDATE files SET text_content=? WHERE id=?",
-            (f"{base_text.rstrip()}\n\n[Audio transcript]\n{transcript_text}".strip(), file_id),
+            (f"{base_text.rstrip()}\n\n[Audio transcript]\n{timestamped_text}".strip(), file_id),
         )
     invalidate_search_cache()
     return True
@@ -1949,7 +1966,7 @@ def semantic_search(
                         "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
                         "source_references": _source_references(
                             str(row["passage"]), str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
-                            "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Page",
+                            "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Audio" if str(row["extension"]).upper() in {"MP3", "WAV", "M4A", "OGG", "FLAC"} else "Page",
                         ),
                         "match_reasons": _match_reasons("", str(row["name"]), str(row["relative_path"]), str(row["passage"]), meaning=True),
                     }

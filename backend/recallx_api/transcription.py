@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 from pathlib import Path
 from typing import Callable
@@ -25,7 +26,23 @@ def model_cache_path() -> Path:
 
 
 def model_is_downloaded() -> bool:
-    return (model_cache_path() / "model.bin").is_file()
+    root = model_cache_path()
+    try:
+        marker = json.loads((root / ".recallx-model.json").read_text(encoding="utf-8"))
+        return marker == {"model": MODEL_NAME, "revision": MODEL_REVISION, "sha256": MODEL_BIN_SHA256} and (root / "model.bin").is_file()
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _verified_model() -> bool:
+    digest = hashlib.sha256()
+    try:
+        with (model_cache_path() / "model.bin").open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return False
+    return digest.hexdigest() == MODEL_BIN_SHA256
 
 
 def model_cache_bytes() -> int:
@@ -60,6 +77,7 @@ def download_model(progress: Callable[[int], None], cancel_event: threading.Even
 
     target = model_cache_path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    (target / ".recallx-model.json").unlink(missing_ok=True)
     snapshot_download(
         repo_id=MODEL_NAME, revision=MODEL_REVISION, local_dir=str(target),
         allow_patterns=["config.json", "model.bin", "tokenizer.json", "vocabulary.txt"],
@@ -67,21 +85,23 @@ def download_model(progress: Callable[[int], None], cancel_event: threading.Even
     )
     if cancel_event.is_set():
         raise ModelDownloadCancelled("Transcription model download cancelled.")
-    digest = hashlib.sha256()
-    with (target / "model.bin").open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-            if cancel_event.is_set():
-                raise ModelDownloadCancelled("Transcription model download cancelled.")
-    if digest.hexdigest() != MODEL_BIN_SHA256:
+    if cancel_event.is_set():
+        raise ModelDownloadCancelled("Transcription model download cancelled.")
+    if not _verified_model():
         (target / "model.bin").unlink(missing_ok=True)
         raise ValueError("The downloaded transcription model failed its SHA-256 integrity check.")
+    (target / ".recallx-model.json").write_text(
+        json.dumps({"model": MODEL_NAME, "revision": MODEL_REVISION, "sha256": MODEL_BIN_SHA256}, separators=(",", ":")),
+        encoding="utf-8",
+    )
 
 
 def prepare_model(*, cpu_threads: int = 2):
     global _model
     with _MODEL_LOCK:
-        if not model_is_downloaded():
+        if not model_is_downloaded() or not _verified_model():
+            (model_cache_path() / "model.bin").unlink(missing_ok=True)
+            (model_cache_path() / ".recallx-model.json").unlink(missing_ok=True)
             raise FileNotFoundError("The local transcription model has not been downloaded.")
         if _model is None:
             from faster_whisper import WhisperModel

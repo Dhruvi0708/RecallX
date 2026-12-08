@@ -71,17 +71,27 @@ Use synthetic fixture files and check:
 
 ## 7. Optional local image search and transcription
 
-These features are optional. Use synthetic sample images and a short, non-sensitive audio/video clip. Model downloads are initiated only by the Privacy Center action and its native confirmation dialog. The optional faster-whisper runtime is currently not bundled in the installer; transcription should state this clearly and disable its action until a runtime-enabled package is produced.
+These features are optional. Use synthetic sample images and a short, non-sensitive audio/video clip. Model downloads are initiated only by the Privacy Center action and its native confirmation dialog. The standard installer does not bundle faster-whisper; a separately built transcription-enabled package is required. The app must reject incomplete or hash-mismatched model files.
 
 1. Open Privacy Center and confirm image search reports the approximate model download size, local storage path, and MIT license.
 2. Select **Enable image search**. In the native confirmation, inspect the size and privacy explanation, then cancel once. Confirm no model files appear in `%LOCALAPPDATA%\RecallX` and the status returns idle.
 3. Start it again and accept. Confirm download bytes change, indexing counts advance, and Cancel stops the task without the app freezing. Search for a simple visual description of one fixture image; if quality is poor, record the query and returned files instead of treating it as a pass.
 4. Remove the local image models. Confirm its cache is removed and keyword/OCR search still works. Rescan or add an image while image search is enabled and confirm the watcher refreshes the image embedding without starting another model download.
 5. Confirm transcription clearly reports the optional runtime is unavailable in this build. Do not treat the disabled action as transcription functionality passing.
-6. When testing a runtime-enabled package becomes available, repeat the explicit cancel/accept checks for the approximately 78 MB multilingual tiny model. Transcribe a short fixture with known speech; confirm text is searchable, preview/source timestamps match playback, a modified media file loses the stale transcript, and removal restores the pre-transcription extracted text.
+6. With a transcription-enabled package, repeat the explicit cancel/accept checks for the approximately 78 MB multilingual tiny model. Interrupt one accepted download and confirm it is not shown as installed. Transcribe a short fixture with known speech; confirm text is searchable, transcript timestamps are clickable and seek playback, a modified media file loses the stale transcript, and removal restores the pre-transcription extracted text.
 7. Repeat in offline mode. Existing downloaded models may be used locally; a missing model must not start a network request. Disconnect the network during a confirmed download and verify a clear retryable error and no broken database/index state.
 
 **Expected:** no download occurs before explicit confirmation; progress and cancellation are responsive; actual model weights pass integrity checks; media and images never leave the device; removal clears derived data while preserving original files. **Failure:** a cancel still downloads, a model silently pulls while scanning, the local path is outside the app-data directory, hashes fail without a clear error, or model removal alters originals. Attach the visible status and redacted app logs; do not attach personal files or model cache contents.
+
+## 8. Knowledge graph and project discovery
+
+1. Index at least six non-sensitive documents across three folders. Put a shared company/product name and a shared topic in two or more files, and leave one file unrelated.
+2. Open Discover → Knowledge graph. Confirm related files have edges with a hover explanation naming the shared entity/topic, while the unrelated file remains unconnected unless it has its own evidence.
+3. Filter by a shared entity, then by a topic, folder, and date. Confirm the visible nodes and edges narrow together; keyboard-focus a node and press Enter to open its file.
+4. Pan and zoom, reset the view, export the visible graph JSON, and confirm it includes node metadata, entity/topic labels, relationship reasons and confidence, but no document text.
+5. Open Project Discovery. Save and rename a suggested workspace, pin it, change membership, merge or split a saved workspace, restart RecallX, and confirm names, pins and membership persist. Add another related document and check that the suggested cluster retains its identity.
+
+**Expected:** graph links are explainable and the saved workspace curation remains after restart and rediscovery. **Failure:** unrelated files appear linked without evidence, graph filters leave orphan edges, keyboard activation fails, export contains document bodies, or a new member resets a saved project identity. Record only synthetic filenames and screenshots.
 
 ## Result template
 

@@ -2,22 +2,22 @@ from pathlib import Path
 
 import numpy as np
 
-from recallx_api import storage, transcription, visual_search
+from recallx_api import main, storage, transcription, visual_search
 
 
-def _index(tmp_path: Path, text: str = "base extracted text") -> tuple[int, str]:
+def _index(tmp_path: Path, text: str = "base extracted text", category: str = "Document", extension: str = "MP3") -> tuple[int, str]:
     folder = tmp_path / "library"
     folder.mkdir(exist_ok=True)
     scan_id = "m" * 32
     folder_id, _ = storage.begin_scan(scan_id, folder)
     storage.stage_files(scan_id, folder_id, [{
-        "relative_path": "recording.mp3", "name": "recording.mp3", "extension": "MP3",
-        "category": "Document", "size_bytes": 42, "modified_at": "2026-01-01T00:00:00+00:00",
+        "relative_path": f"recording.{extension.lower()}", "name": f"recording.{extension.lower()}", "extension": extension,
+        "category": category, "size_bytes": 42, "modified_at": "2026-01-01T00:00:00+00:00",
         "text_content": text, "content_hash": "source-hash-a",
     }])
     storage.finish_scan(scan_id, folder_id, {
         "files_seen": 1, "supported_count": 1, "unsupported_count": 0,
-        "total_bytes": 42, "errors_count": 0, "file_types": {"Document": 1},
+        "total_bytes": 42, "errors_count": 0, "file_types": {category: 1},
     })
     file_id = int(storage.privacy_report()["files"][0]["file_id"])
     return file_id, "source-hash-a"
@@ -28,8 +28,10 @@ def test_transcript_is_searchable_and_removal_restores_extracted_text(tmp_path, 
     file_id, source_hash = _index(tmp_path)
 
     assert storage.save_media_transcript(file_id, source_hash, "local-model", "en", 8.0, "distinctive spoken phrase", [{"start": 0.0, "end": 2.0, "text": "distinctive spoken phrase"}])
-    snippet = storage.search_files("distinctive spoken")[0]["snippet"].replace("[[", "").replace("]]", "")
+    result = storage.search_files("distinctive spoken")[0]
+    snippet = result["snippet"].replace("[[", "").replace("]]", "")
     assert "distinctive spoken phrase" in snippet
+    assert "Audio at 00:00" in result["source_references"]
     assert storage.media_transcript(file_id)["segments"][0]["start"] == 0.0
 
     storage.clear_media_transcripts()
@@ -37,6 +39,22 @@ def test_transcript_is_searchable_and_removal_restores_extracted_text(tmp_path, 
     assert storage.search_files("distinctive spoken") == []
     assert storage.search_files("base extracted")
     assert storage.media_transcript(file_id) is None
+
+
+def test_transcript_api_exposes_seekable_segments_and_returns_404_when_stale(tmp_path, monkeypatch):
+    from fastapi import HTTPException
+    import pytest
+
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    file_id, source_hash = _index(tmp_path)
+    segments = [{"start": 12.5, "end": 14.0, "text": "spoken phrase"}]
+    storage.save_media_transcript(file_id, source_hash, "local-model", "en", 20.0, "spoken phrase", segments)
+
+    assert main.get_media_transcript(file_id)["segments"] == segments
+    storage.clear_media_transcripts()
+    with pytest.raises(HTTPException) as missing:
+        main.get_media_transcript(file_id)
+    assert missing.value.status_code == 404
 
 
 def test_source_hash_change_invalidates_media_artifacts(tmp_path, monkeypatch):
@@ -80,16 +98,61 @@ def test_clip_model_load_never_permits_implicit_download():
         visual_search.prepare_clip_models(allow_download=True)
 
 
+def test_clip_encoder_embeddings_are_unit_normalized():
+    class Encoder:
+        def embed(self, *_args, **_kwargs):
+            return iter([np.ones(512, dtype=np.float32) * 3])
+
+        def query_embed(self, *_args, **_kwargs):
+            return iter([np.ones(512, dtype=np.float32) * 4])
+
+    visual_search._image_encoder = Encoder()
+    visual_search._text_encoder = Encoder()
+    assert np.isclose(np.linalg.norm(visual_search.clip_image_embedding("image.png")), 1.0)
+    assert np.isclose(np.linalg.norm(visual_search.clip_text_embedding("a house")), 1.0)
+
+
+def test_visual_embedding_persistence_normalizes_to_unit_vector(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    file_id, source_hash = _index(tmp_path, category="Image", extension="PNG")
+    storage.save_visual_embedding(file_id, "clip@revision", source_hash, np.ones(512, dtype=np.float32) * 7)
+    with storage._connect() as connection:
+        row = connection.execute("SELECT embedding FROM visual_embeddings WHERE file_id=?", (file_id,)).fetchone()
+    stored = np.frombuffer(row["embedding"], dtype="<f4")
+    assert np.isclose(np.linalg.norm(stored), 1.0)
+
+
 def test_clip_download_presence_checks_local_dir_cache_layout(tmp_path, monkeypatch):
+    import json
+
     monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
     vision = visual_search.visual_model_cache_path() / "clip-vit-b-32-vision"
     text = visual_search.visual_model_cache_path() / "clip-vit-b-32-text"
     vision.mkdir(parents=True)
     text.mkdir(parents=True)
     (vision / "model.onnx").write_bytes(b"vision")
+    (vision / ".recallx-model.json").write_text(json.dumps({"model": visual_search.CLIP_IMAGE_MODEL, "revision": visual_search.CLIP_VISION_REVISION, "sha256": visual_search.CLIP_VISION_SHA256}))
     assert not visual_search.visual_models_available()
     (text / "model.onnx").write_bytes(b"text")
+    (text / ".recallx-model.json").write_text(json.dumps({"model": visual_search.CLIP_TEXT_MODEL, "revision": visual_search.CLIP_TEXT_REVISION, "sha256": visual_search.CLIP_TEXT_SHA256}))
     assert visual_search.visual_models_available()
+
+
+def test_interrupted_or_unverified_model_file_is_not_ready(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    vision = visual_search.visual_model_cache_path() / "clip-vit-b-32-vision"
+    text = visual_search.visual_model_cache_path() / "clip-vit-b-32-text"
+    vision.mkdir(parents=True)
+    text.mkdir(parents=True)
+    (vision / "model.onnx").write_bytes(b"partial")
+    (text / "model.onnx").write_bytes(b"partial")
+    assert not visual_search.visual_models_available()
+
+    monkeypatch.setattr(transcription, "model_cache_path", lambda: tmp_path / "transcription")
+    transcription.model_cache_path().mkdir()
+    (transcription.model_cache_path() / "model.bin").write_bytes(b"partial")
+    assert not transcription.model_is_downloaded()
+    assert not transcription._verified_model()
 
 
 def test_optional_model_download_requires_explicit_confirmation(tmp_path, monkeypatch):

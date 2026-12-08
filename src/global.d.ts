@@ -120,6 +120,7 @@ interface RecallXFilePreview {
   truncated?: boolean
   dataUrl?: string
   mimeType?: string
+  transcript?: { model_name: string; language: string | null; duration_seconds: number; text: string; segments: Array<{ start: number; end: number; text: string }> }
 }
 
 interface RecallXSmartCollection {
@@ -159,9 +160,10 @@ interface RecallXExploreFile {
 }
 
 interface RecallXGraphData {
-  nodes: Array<RecallXExploreFile & { topics: string[] }>
-  edges: Array<{ source: number; target: number; strength: number; reasons: string[] }>
+  nodes: Array<RecallXExploreFile & { topics: string[]; entities?: string[] }>
+  edges: Array<{ source: number; target: number; strength: number; confidence?: number; relationship_type?: string; reasons: string[]; shared_entities?: string[]; shared_topics?: string[]; same_folder?: boolean }>
   generated_at: string
+  evidence_policy?: string
 }
 
 interface RecallXProject {
