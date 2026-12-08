@@ -1,3 +1,5 @@
+import pytest
+
 from recallx_api.main import app, health_check, get_privacy_safe_diagnostics, RuntimePreferencesRequest, update_runtime_preferences
 
 
@@ -6,6 +8,30 @@ def test_health_route_reports_service_status() -> None:
 
     assert "GET" in route.methods
     assert health_check() == {"status": "ok", "service": "recallx-local-api"}
+
+
+def test_fastapi_lifespan_configures_and_stops_watcher_without_socket_loop(monkeypatch) -> None:
+    from recallx_api import main as api
+
+    calls = []
+    original_dpi = api.text_extraction.OCR_DPI
+    monkeypatch.setattr(api.text_extraction, "OCR_DPI", original_dpi)
+    monkeypatch.setattr(api, "get_runtime_preferences", lambda: {"offline_mode": True, "processing_mode": "quiet"})
+    monkeypatch.setattr(api, "configure_runtime", lambda **preferences: calls.append(("configure", preferences)))
+    monkeypatch.setattr(api.watcher, "start", lambda: calls.append(("start", None)))
+    monkeypatch.setattr(api.watcher, "stop", lambda: calls.append(("stop", None)))
+    context = api.app.router.lifespan_context(api.app)
+
+    # The lifespan body intentionally has no await points, so drive its async
+    # context manager directly. This tests the real startup/shutdown hooks
+    # without opening Windows asyncio's socketpair, which is denied here.
+    with pytest.raises(StopIteration):
+        context.__aenter__().send(None)
+    assert api.text_extraction.OCR_DPI == 110
+    with pytest.raises(StopIteration):
+        context.__aexit__(None, None, None).send(None)
+
+    assert [name for name, _ in calls] == ["configure", "start", "stop"]
 
 
 def test_diagnostics_route_omits_local_paths_and_file_names(tmp_path, monkeypatch) -> None:

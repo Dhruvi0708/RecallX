@@ -87,3 +87,25 @@ def test_semantic_index_job_and_search_route_use_local_passages(tmp_path, monkey
     assert get_semantic_status()["status"] == "ready"
     assert matches[0]["name"] == "biology.txt"
     assert matches[0]["score"] == 1.0
+
+
+def test_hybrid_search_fuses_keyword_and_semantic_results(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    lexical = [{
+        "file_id": 1, "name": "exact-match.txt", "relative_path": "exact-match.txt", "snippet": "exact keyword",
+        "modified_at": "2026-01-01T00:00:00+00:00", "match_reasons": ["Exact keyword"], "feedback_rating": 0,
+    }]
+    semantic = [{
+        "file_id": 2, "name": "related-notes.txt", "relative_path": "related-notes.txt", "snippet": "meaning match",
+        "modified_at": "2026-01-02T00:00:00+00:00", "match_reasons": ["Related meaning"], "feedback_rating": 0,
+    }]
+    monkeypatch.setattr(api, "get_semantic_status", lambda: {"status": "ready"})
+    monkeypatch.setattr(api, "search_files", lambda *_args, **_kwargs: lexical)
+    monkeypatch.setattr(api, "query_semantic_index", lambda *_args, **_kwargs: semantic)
+    monkeypatch.setattr(api, "embed_query", lambda _query: np.asarray([1.0, 0.0], dtype=np.float32))
+
+    results = api.search_hybrid("How do these topics relate?")
+
+    assert {item["name"] for item in results} == {"exact-match.txt", "related-notes.txt"}
+    assert all(item["score"] > 0 for item in results)
+    assert {reason for item in results for reason in item["match_reasons"]} == {"Exact keyword", "Related meaning"}

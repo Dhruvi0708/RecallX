@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import ctypes
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from watchdog.events import FileSystemEvent, FileSystemEventHandler
 from watchdog.observers import Observer
@@ -17,6 +18,28 @@ from recallx_api.storage import (
     complete_indexing_event, enqueue_indexing_event, fail_indexing_event, indexing_queue_status,
     indexed_file_metadata, list_watched_folders, pending_indexing_events, record_activity_event, remove_watched_path, upsert_watched_file,
 )
+
+REMOTE_RECONCILE_INTERVAL_SECONDS = 300
+
+
+def _is_network_or_removable_path(path: str) -> bool:
+    """Identify paths whose filesystem notifications commonly need polling backup."""
+    normalized = path.replace("/", "\\")
+    if normalized.startswith("\\\\"):
+        return True
+    if os.name == "nt":
+        drive = Path(path).drive
+        if not drive:
+            return False
+        try:
+            drive_type = ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")
+            return drive_type in {2, 4}  # DRIVE_REMOVABLE or DRIVE_REMOTE
+        except (AttributeError, OSError):
+            return False
+    try:
+        return Path(path).is_mount()
+    except OSError:
+        return False
 
 
 class _FolderHandler(FileSystemEventHandler):
@@ -33,6 +56,9 @@ class _FolderHandler(FileSystemEventHandler):
         except ValueError:
             return
         if any(part.casefold() in SKIPPED_DIRECTORIES for part in Path(relative).parts):
+            return
+        if relative.casefold() == ".recallxignore":
+            self.service.enqueue(self.folder_id, str(self.root), ".", "sync_tree", True)
             return
         if is_excluded(self.root, Path(path)):
             return
@@ -64,10 +90,13 @@ class FolderWatcher:
         self.paused_folders: set[str] = set()
         self.stop_event = threading.Event()
         self.worker: threading.Thread | None = None
+        self.bootstrap_worker: threading.Thread | None = None
         self._lock = threading.RLock()
         self.processed = 0
         self.errors = 0
         self.last_error: str | None = None
+        self.last_remote_reconcile = 0.0
+        self.on_index_change: Callable[[], None] | None = None
 
     def enqueue(self, folder_id: str, root: str, relative: str, kind: str, is_directory: bool) -> None:
         del root  # The canonical folder path is loaded from the database when work is applied.
@@ -77,25 +106,38 @@ class FolderWatcher:
         if self.worker and self.worker.is_alive():
             return
         self.stop_event.clear()
-        for folder in list_watched_folders():
-            self.watch(folder["folder_id"], folder["path"])
-            self._reconcile(folder["folder_id"], folder["path"])
         self.worker = threading.Thread(target=self._run, name="RecallX folder indexer", daemon=True)
         self.worker.start()
+        self.bootstrap_worker = threading.Thread(target=self._resume_folders, name="RecallX folder recovery", daemon=True)
+        self.bootstrap_worker.start()
+
+    def _resume_folders(self) -> None:
+        """Restore folder observers and reconcile outside API startup's critical path."""
+        for folder in list_watched_folders():
+            if self.stop_event.is_set():
+                return
+            self.watch(folder["folder_id"], folder["path"])
 
     def watch(self, folder_id: str, folder_path: str) -> None:
+        should_reconcile = False
         with self._lock:
             self.paused_folders.discard(folder_id)
-            if folder_id in self.observers:
-                return
+            current_observer = self.observers.get(folder_id)
+            if current_observer:
+                if current_observer.is_alive():
+                    return
+                self.observers.pop(folder_id, None)
             try:
                 root = resolve_folder(folder_path)
                 observer = Observer()
                 observer.schedule(_FolderHandler(self, folder_id, root), str(root), recursive=True)
                 observer.start()
                 self.observers[folder_id] = observer
+                should_reconcile = True
             except (OSError, RuntimeError, ValueError) as error:
                 self._record_error(error)
+        if should_reconcile:
+            self._reconcile(folder_id, folder_path)
 
     def _reconcile(self, folder_id: str, folder_path: str) -> None:
         """Compare lightweight file metadata at launch to catch changes made while RecallX was closed."""
@@ -104,7 +146,19 @@ class FolderWatcher:
             indexed = indexed_file_metadata(folder_id)
             indexed_by_fold = {old_path.replace("\\", "/").casefold(): (old_path, value) for old_path, value in indexed.items()}
             current: set[str] = set()
-            for directory, directory_names, file_names in os.walk(root):
+            inaccessible: list[str] = []
+
+            def on_walk_error(error: OSError) -> None:
+                failed = Path(error.filename) if error.filename else root
+                try:
+                    inaccessible.append(failed.relative_to(root).as_posix())
+                except ValueError:
+                    inaccessible.append(".")
+                self._record_error(error)
+
+            for directory, directory_names, file_names in os.walk(root, onerror=on_walk_error):
+                if self.stop_event.is_set():
+                    return
                 directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(directory) / name)]
                 for name in file_names:
                     path = Path(directory) / name
@@ -124,7 +178,10 @@ class FolderWatcher:
                         self.enqueue(folder_id, str(root), relative, "sync", False)
                     current.add(key)
             for relative in indexed:
-                if relative.replace("\\", "/").casefold() not in current:
+                normalized = relative.replace("\\", "/").casefold()
+                if any(prefix in {"", "."} or normalized == prefix.replace("\\", "/").casefold() or normalized.startswith(prefix.replace("\\", "/").casefold().rstrip("/") + "/") for prefix in inaccessible):
+                    continue
+                if normalized not in current:
                     self.enqueue(folder_id, str(root), relative, "delete", False)
         except (OSError, RuntimeError, ValueError) as error:
             self._record_error(error)
@@ -146,6 +203,8 @@ class FolderWatcher:
             observer.stop()
         for observer in observers:
             observer.join(timeout=3)
+        if self.bootstrap_worker and self.bootstrap_worker is not threading.current_thread():
+            self.bootstrap_worker.join(timeout=3)
         if self.worker:
             self.worker.join(timeout=3)
 
@@ -170,7 +229,22 @@ class FolderWatcher:
     def _record_error(self, error: Exception) -> None:
         with self._lock:
             self.errors += 1
-            self.last_error = str(error)[:240]
+            self.last_error = f"{type(error).__name__}: local indexing could not complete; check access and available storage."[:240]
+
+    def _reconcile_network_and_removable_folders(self) -> None:
+        """Poll non-local volumes occasionally to recover missed or unavailable events."""
+        for folder in list_watched_folders():
+            folder_id = folder["folder_id"]
+            folder_path = folder["path"]
+            if not _is_network_or_removable_path(folder_path) or self.stop_event.is_set():
+                continue
+            with self._lock:
+                observer = self.observers.get(folder_id)
+                active = bool(observer and observer.is_alive())
+            if active:
+                self._reconcile(folder_id, folder_path)
+            else:
+                self.watch(folder_id, folder_path)
 
     def _apply(self, event: tuple[str, str, str, str, bool]) -> None:
         folder_id, root_text, relative, kind, is_directory = event
@@ -185,8 +259,20 @@ class FolderWatcher:
         if is_directory and kind == "sync_tree":
             if not target.is_dir():
                 return
-            known_paths = {path.replace("\\", "/").casefold() for path in indexed_file_metadata(folder_id)}
-            for current, directory_names, file_names in os.walk(target):
+            known = {path.replace("\\", "/").casefold(): path for path in indexed_file_metadata(folder_id)}
+            seen: set[str] = set()
+            inaccessible: list[str] = []
+
+            def on_walk_error(error: OSError) -> None:
+                failed = Path(error.filename) if error.filename else target
+                try:
+                    relative_failed = failed.relative_to(root).as_posix().replace("\\", "/").casefold()
+                    inaccessible.append("" if relative_failed == "." else relative_failed)
+                except ValueError:
+                    inaccessible.append("")
+                self._record_error(error)
+
+            for current, directory_names, file_names in os.walk(target, onerror=on_walk_error):
                 directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(current) / name)]
                 for name in file_names:
                     target_file = Path(current) / name
@@ -196,7 +282,16 @@ class FolderWatcher:
                     if item:
                         upsert_watched_file(folder_id, item)
                         relative_file = str(item["relative_path"]).replace("\\", "/").casefold()
-                        record_activity_event(folder_id, relative_file, "modified" if relative_file in known_paths else "created")
+                        seen.add(relative_file)
+                        record_activity_event(folder_id, relative_file, "modified" if relative_file in known else "created")
+            target_prefix = target.relative_to(root).as_posix().replace("\\", "/").strip("/").casefold()
+            if target_prefix == ".":
+                target_prefix = ""
+            for normalized, original in known.items():
+                in_target = not target_prefix or normalized == target_prefix or normalized.startswith(target_prefix + "/")
+                blocked = any(not prefix or normalized == prefix or normalized.startswith(prefix.rstrip("/") + "/") for prefix in inaccessible)
+                if in_target and normalized not in seen and not blocked:
+                    remove_watched_path(folder_id, original)
             return
         existed = any(path.replace("\\", "/").casefold() == relative.casefold() for path in indexed_file_metadata(folder_id))
         item = index_file(root, target)
@@ -208,6 +303,13 @@ class FolderWatcher:
 
     def _run(self) -> None:
         while not self.stop_event.is_set():
+            now = time.monotonic()
+            if now - self.last_remote_reconcile >= REMOTE_RECONCILE_INTERVAL_SECONDS:
+                self.last_remote_reconcile = now
+                try:
+                    self._reconcile_network_and_removable_folders()
+                except Exception as error:
+                    self._record_error(error)
             events = pending_indexing_events()
             worked = False
             for event in events:
@@ -230,11 +332,13 @@ class FolderWatcher:
                         continue
                     self._apply((folder_id, folder["path"], str(event["relative_path"]), str(event["event_type"]), bool(event["is_directory"])))
                     complete_indexing_event(int(event["id"]), str(event["queued_at"]))
+                    if str(event["event_type"]) in {"sync", "sync_tree"} and self.on_index_change:
+                        self.on_index_change()
                     with self._lock:
                         self.processed += 1
                         self.last_error = None
                 except Exception as error:
-                    fail_indexing_event(int(event["id"]), str(event["queued_at"]), str(error))
+                    fail_indexing_event(int(event["id"]), str(event["queued_at"]), type(error).__name__)
                     self._record_error(error)
             if not worked:
                 self.stop_event.wait(0.25)

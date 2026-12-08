@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import csv
+import mailbox
 import io
 import functools
+import html
+import posixpath
 import re
 import zipfile
+from email import policy
+from email.parser import BytesParser
+from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -17,14 +23,53 @@ MAX_IMAGE_PIXELS = 40_000_000
 MAX_ARCHIVE_TEXT_BYTES = 20 * 1024 * 1024
 MAX_ARCHIVE_MEMBER_BYTES = 4 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 500
+MAX_ARCHIVE_TOTAL_UNPACKED_BYTES = 64 * 1024 * 1024
 OCR_DPI = 160
 TEXT_EXTENSIONS = {
-    ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py",
+    ".txt", ".md", ".rtf", ".csv", ".json", ".xml", ".html", ".css", ".py", ".eml", ".mbox",
     ".js", ".ts", ".jsx", ".tsx", ".java", ".c", ".cpp", ".log", ".yaml",
     ".yml", ".toml", ".ini", ".sql", ".sh", ".bat", ".ps1", ".ipynb",
 }
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+VIDEO_EXTENSIONS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
+MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
 ARCHIVE_TEXT_TYPES = {".txt", ".md", ".csv", ".json", ".xml", ".html", ".htm", ".xhtml", ".opf", ".py", ".js", ".ts", ".css", ".rtf", ".log", ".yaml", ".yml", ".toml", ".ini", ".sql", ".sh", ".bat", ".ps1", ".ipynb"}
+
+
+def _parse_safe_xml(raw: bytes):
+    if re.search(br"<!\s*(DOCTYPE|ENTITY)\b", raw, flags=re.IGNORECASE):
+        raise ValueError("DTD and entity declarations are not supported")
+    return ElementTree.fromstring(raw)
+
+
+def _office_related_parts(archive: zipfile.ZipFile, owner: str, relationship_file: str, item_tag: str, allowed_prefix: str) -> list[str]:
+    """Resolve Office relationship order without trusting package paths."""
+    try:
+        owner_info = archive.getinfo(owner)
+        rel_info = archive.getinfo(relationship_file)
+        if max(owner_info.file_size, rel_info.file_size) > MAX_TEXT_BYTES:
+            return []
+        owner_root = _parse_safe_xml(archive.read(owner))
+        rel_root = _parse_safe_xml(archive.read(relationship_file))
+        relationships = {
+            item.attrib.get("Id", ""): item.attrib.get("Target", "")
+            for item in rel_root
+            if item.attrib.get("Id") and item.attrib.get("Target") and item.attrib.get("TargetMode") != "External"
+        }
+        ordered: list[str] = []
+        relationship_id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        for item in owner_root.iter():
+            if not item.tag.endswith(f"}}{item_tag}"):
+                continue
+            target = relationships.get(item.attrib.get(relationship_id, ""))
+            if not target:
+                continue
+            package_path = posixpath.normpath(target.lstrip("/")) if target.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(owner), target))
+            if package_path.startswith(allowed_prefix) and package_path not in ordered:
+                ordered.append(package_path)
+        return ordered
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError, RuntimeError):
+        return []
 
 
 def _archive_text(path: Path) -> str:
@@ -33,10 +78,15 @@ def _archive_text(path: Path) -> str:
     total = 0
     try:
         with zipfile.ZipFile(path) as archive:
-            for index, member in enumerate(archive.infolist()):
-                if index >= MAX_ARCHIVE_MEMBERS or member.is_dir() or member.flag_bits & 1:
+            members = archive.infolist()
+            if len(members) > MAX_ARCHIVE_MEMBERS:
+                members = members[:MAX_ARCHIVE_MEMBERS]
+            for member in members:
+                if member.is_dir() or member.flag_bits & 1:
                     continue
                 name = member.filename.replace("\\", "/")
+                if name.startswith("/") or any(part in {"", ".", ".."} for part in name.split("/")):
+                    continue
                 extension = Path(name).suffix.casefold()
                 if extension not in ARCHIVE_TEXT_TYPES or member.file_size > MAX_ARCHIVE_MEMBER_BYTES:
                     continue
@@ -44,7 +94,10 @@ def _archive_text(path: Path) -> str:
                     continue
                 if total + member.file_size > MAX_ARCHIVE_TEXT_BYTES:
                     break
-                raw = archive.read(member)
+                with archive.open(member) as source:
+                    raw = source.read(MAX_ARCHIVE_MEMBER_BYTES + 1)
+                if len(raw) > MAX_ARCHIVE_MEMBER_BYTES:
+                    continue
                 if len(raw) != member.file_size:
                     continue
                 value = raw.decode("utf-8-sig", errors="replace")
@@ -59,6 +112,32 @@ def _archive_text(path: Path) -> str:
     except (OSError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
         return ""
     return "\n\n".join(parts)[:MAX_EXTRACTED_CHARACTERS]
+
+
+class _BookmarkParser(HTMLParser):
+    """Extract readable labels and destinations from exported bookmark HTML."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[str] = []
+        self._href = ""
+        self._label: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag.casefold() == "a":
+            self._href = next((value or "" for key, value in attrs if key.casefold() == "href"), "")
+            self._label = []
+
+    def handle_data(self, data: str) -> None:
+        if self._href:
+            self._label.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.casefold() == "a" and self._href:
+            label = " ".join(part for part in self._label if part)
+            destination = html.unescape(self._href)
+            self.links.append(f"{label} — {destination}" if label else destination)
+            self._href = ""
 
 
 @functools.lru_cache(maxsize=1)
@@ -98,13 +177,82 @@ def _ocr_image(image, width: int, height: int, page_number: int | None = None) -
 
 def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], list[str]]:
     """Extract searchable text, OCR lines, and page text while staying local."""
+    extension = path.suffix.casefold()
     try:
-        if path.stat().st_size > MAX_TEXT_BYTES:
+        if path.stat().st_size > (MAX_VIDEO_BYTES if extension in VIDEO_EXTENSIONS else MAX_TEXT_BYTES):
             return "", [], []
     except OSError:
         return "", [], []
 
-    extension = path.suffix.casefold()
+    if extension in VIDEO_EXTENSIONS:
+        import cv2
+
+        capture = cv2.VideoCapture(str(path))
+        if not capture.isOpened():
+            capture.release()
+            return "", [], []
+        try:
+            fps = float(capture.get(cv2.CAP_PROP_FPS))
+            frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+            duration = frame_count / fps if fps > 0 else 0
+            timestamps = list(range(0, max(1, int(duration)), 10))[:24]
+            pages: list[str] = []
+            lines: list[dict[str, object]] = []
+            for seconds in timestamps:
+                capture.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
+                ok, frame = capture.read()
+                if not ok or frame is None:
+                    continue
+                height, width = frame.shape[:2]
+                if width * height > MAX_IMAGE_PIXELS:
+                    scale = (MAX_IMAGE_PIXELS / (width * height)) ** 0.5
+                    frame = cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+                    height, width = frame.shape[:2]
+                text, frame_lines = _ocr_image(frame, width, height)
+                if text:
+                    stamp = f"{seconds // 60:02d}:{seconds % 60:02d}"
+                    pages.append(f"[Frame at {stamp}]\n{text}")
+                    for line in frame_lines:
+                        line["timestamp"] = stamp
+                    lines.extend(frame_lines[: max(0, MAX_OCR_LINES - len(lines))])
+            return _limit("\n\n".join(pages)), lines, pages
+        finally:
+            capture.release()
+
+    if extension in {".eml", ".mbox"}:
+        try:
+            message_store = mailbox.mbox(path) if extension == ".mbox" else None
+            messages = [BytesParser(policy=policy.default).parsebytes(path.read_bytes())] if extension == ".eml" else message_store
+            parts: list[str] = []
+            try:
+                for message_index, message in enumerate(messages or []):
+                    if message_index >= 500:
+                        break
+                    headers = [f"Subject: {message.get('subject', '')}", f"From: {message.get('from', '')}", f"Date: {message.get('date', '')}"]
+                    bodies = []
+                    for part in message.walk() if message.is_multipart() else [message]:
+                        if part.get_content_disposition() == "attachment" or part.get_content_maintype() != "text":
+                            continue
+                        try:
+                            value = part.get_content() if hasattr(part, "get_content") else part.get_payload(decode=True)
+                            if isinstance(value, bytes):
+                                value = value.decode(part.get_content_charset() or "utf-8", errors="replace")
+                        except (LookupError, UnicodeDecodeError):
+                            continue
+                        if part.get_content_subtype() == "html":
+                            value = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>|<[^>]+>", " ", str(value), flags=re.IGNORECASE | re.DOTALL)
+                        bodies.append(str(value))
+                    message_text = "\n".join([*headers, *bodies])
+                    remaining = MAX_EXTRACTED_CHARACTERS - sum(map(len, parts))
+                    if remaining <= 0:
+                        break
+                    parts.append(message_text[:remaining])
+            finally:
+                if message_store is not None:
+                    message_store.close()
+            return _limit("\n\n".join(parts)), [], []
+        except (OSError, ValueError, mailbox.Error):
+            return "", [], []
     if extension in {".zip", ".epub"}:
         return _archive_text(path), [], []
     if extension in IMAGE_EXTENSIONS:
@@ -148,6 +296,22 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
                     break
             return _limit("\n".join(texts)), ocr_lines, page_texts
 
+    if extension in {".docx", ".pptx", ".xlsx"}:
+        text = extract_text(path)
+        if extension in {".pptx", ".xlsx"}:
+            pages = _office_sections(path)
+            return text, [], pages
+        return text, [], []
+
+    if extension == ".csv":
+        try:
+            raw = path.read_bytes().decode("utf-8-sig", errors="replace")
+            rows = list(csv.reader(io.StringIO(raw)))
+            text = _limit("\n".join("\t".join(row) for row in rows))
+            return text, [], []
+        except (OSError, csv.Error):
+            return "", [], []
+
     return extract_text(path), [], []
 
 
@@ -175,6 +339,14 @@ def extract_text(path: Path) -> str:
     if extension in TEXT_EXTENSIONS:
         raw = path.read_bytes()
         text = raw.decode("utf-8-sig", errors="replace")
+        if extension == ".html":
+            parser = _BookmarkParser()
+            try:
+                parser.feed(text)
+                links = "\n".join(dict.fromkeys(parser.links))
+                text = links or re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>|<[^>]+>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+            except Exception:
+                text = re.sub(r"<[^>]+>", " ", text)
         if extension == ".csv":
             try:
                 text = "\n".join(" | ".join(row) for row in csv.reader(io.StringIO(text)))
@@ -202,56 +374,92 @@ def extract_text(path: Path) -> str:
             return _limit("\n".join(parts))
 
     if extension in {".docx", ".pptx", ".xlsx"}:
-        try:
-            with zipfile.ZipFile(path) as archive:
-                names = [name for name in archive.namelist() if name == "word/document.xml"]
-                if extension == ".pptx":
-                    names = sorted(name for name in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", name))
-                elif extension == ".xlsx":
-                    names = sorted(name for name in archive.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name))
-                    shared_strings: list[str] = []
-                    if "xl/sharedStrings.xml" in archive.namelist() and archive.getinfo("xl/sharedStrings.xml").file_size <= MAX_TEXT_BYTES:
-                        shared_root = ElementTree.fromstring(archive.read("xl/sharedStrings.xml"))
-                        shared_strings = [
-                            "".join(node.text or "" for node in item.iter() if node.tag.endswith("}t"))
-                            for item in shared_root
-                        ]
-                parts: list[str] = []
-                size = 0
-                for name in names:
-                    if archive.getinfo(name).file_size > MAX_TEXT_BYTES:
-                        continue
-                    xml_bytes = archive.read(name)
-                    root = ElementTree.fromstring(xml_bytes)
-                    if extension == ".xlsx":
-                        values = []
-                        for cell in root.iter():
-                            if not cell.tag.endswith("}c"):
-                                continue
+        sections = _office_sections(path)
+        if extension == ".pptx":
+            return "\n".join(f"[Slide {index}]\n{section}" for index, section in enumerate(sections, 1))
+        if extension == ".xlsx":
+            return "\n".join(f"[Sheet {index}]\n{section}" for index, section in enumerate(sections, 1))
+        return "\n".join(sections)
+
+    return ""
+
+
+def _office_sections(path: Path) -> list[str]:
+    """Extract bounded text sections from Word, PowerPoint slides, or workbook sheets."""
+    extension = path.suffix.casefold()
+    if extension not in {".docx", ".pptx", ".xlsx"}:
+        return []
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_ARCHIVE_MEMBERS:
+                return []
+            total_unpacked = sum(member.file_size for member in members)
+            if total_unpacked > MAX_ARCHIVE_TOTAL_UNPACKED_BYTES:
+                return []
+            names = [name for name in archive.namelist() if name == "word/document.xml"]
+            if extension == ".pptx":
+                names = _office_related_parts(archive, "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels", "sldId", "ppt/slides/")
+                if not names:
+                    names = sorted(
+                        (name for name in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", name)),
+                        key=lambda name: int(re.search(r"slide(\d+)", name).group(1)),
+                    )
+            elif extension == ".xlsx":
+                names = _office_related_parts(archive, "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "sheet", "xl/worksheets/")
+                if not names:
+                    names = sorted(
+                        (name for name in archive.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", name)),
+                        key=lambda name: int(re.search(r"sheet(\d+)", name).group(1)),
+                    )
+                shared_strings: list[str] = []
+                if "xl/sharedStrings.xml" in archive.namelist() and archive.getinfo("xl/sharedStrings.xml").file_size <= MAX_TEXT_BYTES:
+                    shared_root = _parse_safe_xml(archive.read("xl/sharedStrings.xml"))
+                    shared_strings = ["".join(node.text or "" for node in item.iter() if node.tag.endswith("}t")) for item in shared_root]
+            parts: list[str] = []
+            size = 0
+            for section_index, name in enumerate(names[:300], 1):
+                info = archive.getinfo(name)
+                if info.file_size > MAX_TEXT_BYTES or (info.file_size and (info.compress_size == 0 or info.file_size / info.compress_size > 100)):
+                    continue
+                xml_data = archive.read(name)
+                root = _parse_safe_xml(xml_data)
+                if extension == ".xlsx":
+                    sheet_rows = []
+                    for row in (node for node in root.iter() if node.tag.endswith("}row")):
+                        cells: dict[int, str] = {}
+                        for cell in (node for node in row if node.tag.endswith("}c")):
+                            address = re.match(r"[A-Z]+", cell.attrib.get("r", ""))
+                            column = 0
+                            if address:
+                                for char in address.group(0):
+                                    column = column * 26 + ord(char) - ord("A") + 1
                             kind = cell.attrib.get("t")
                             value_node = next((node for node in cell if node.tag.endswith("}v")), None)
                             inline_node = next((node for node in cell if node.tag.endswith("}is")), None)
+                            value = ""
                             if kind == "s" and value_node is not None:
                                 try:
-                                    values.append(shared_strings[int(value_node.text or "")])
+                                    value = shared_strings[int(value_node.text or "")]
                                 except (ValueError, IndexError):
-                                    continue
+                                    pass
                             elif inline_node is not None:
-                                values.extend(node.text or "" for node in inline_node.iter() if node.tag.endswith("}t"))
+                                value = "".join(node.text or "" for node in inline_node.iter() if node.tag.endswith("}t"))
                             elif value_node is not None and kind != "b":
-                                values.append(value_node.text or "")
-                        text = " ".join(values)
-                    else:
-                        text = " ".join(node.text or "" for node in root.iter() if node.tag.endswith("}t"))
-                    parts.append(text)
-                    size += len(text)
-                    if size >= MAX_EXTRACTED_CHARACTERS:
-                        break
-                return _limit("\n".join(parts))
-        except (OSError, zipfile.BadZipFile, ElementTree.ParseError, KeyError, RuntimeError):
-            return ""
-
-    return ""
+                                value = value_node.text or ""
+                            cells[column or len(cells) + 1] = value
+                        if cells:
+                            sheet_rows.append("\t".join(cells.get(index, "") for index in range(1, min(max(cells), 256) + 1)))
+                    section_text = "\n".join(sheet_rows)
+                else:
+                    section_text = " ".join(node.text or "" for node in root.iter() if node.tag.endswith("}t"))
+                parts.append(section_text)
+                size += len(section_text)
+                if size >= MAX_EXTRACTED_CHARACTERS:
+                    break
+            return parts
+    except (OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError, KeyError, RuntimeError):
+        return []
 
 
 def extract_text_with_errors(path: Path) -> tuple[str, bool]:

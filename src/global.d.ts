@@ -62,6 +62,7 @@ interface RecallXSearchFilters {
   maxSizeBytes?: number
   extension?: string
   fileIds?: number[]
+  dominantColor?: 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'black' | 'white' | 'gray'
 }
 
 interface RecallXSemanticStatus {
@@ -107,6 +108,7 @@ interface RecallXAnswer {
   sources: RecallXAnswerSource[]
   model_name: string
 }
+interface RecallXChatSession { id: string; title: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; updated_at: string }
 
 type RecallXAnswerStreamEvent = { type: 'sources'; sources: RecallXAnswerSource[]; model_name: string } | { type: 'delta'; text: string } | { type: 'error'; detail: string }
 
@@ -128,7 +130,7 @@ interface RecallXSmartCollection {
   folder_name: string | null
   category: string | null
   sort: 'relevance' | 'recent' | 'name'
-  filters?: Pick<RecallXSearchFilters, 'modifiedAfter' | 'modifiedBefore' | 'minSizeBytes' | 'maxSizeBytes' | 'extension'>
+  filters?: Pick<RecallXSearchFilters, 'modifiedAfter' | 'modifiedBefore' | 'minSizeBytes' | 'maxSizeBytes' | 'extension' | 'dominantColor'>
   created_at: string
 }
 
@@ -185,13 +187,16 @@ interface RecallXActivityEvent {
 
 interface RecallXActivityData {
   events: RecallXActivityEvent[]
-  sessions: Array<{ started_at: string; ended_at: string; event_count: number; files: string[]; file_ids: number[]; folder_name: string }>
+  sessions: Array<{ started_at: string; ended_at: string; event_count: number; files: string[]; file_ids: number[]; event_types?: Record<string, number>; folder_name: string }>
   retention_limit: number
 }
 
 interface RecallXVersionData {
   exact_duplicates: Array<{ content_hash: string; copies: number; files: RecallXExploreFile[] }>
   near_duplicates: Array<{ similarity: number; files: RecallXExploreFile[] }>
+  similar_images?: Array<{ similarity: number; distance: number; files: RecallXExploreFile[] }>
+  version_timeline?: Array<{ folder_id: string; folder_name: string; relative_path: string; events: Array<{ event_type: string; observed_at: string; file_id: number | null }> }>
+  checked_images?: number
   checked_text_files: number
 }
 
@@ -200,9 +205,11 @@ interface RecallXPrivacyReport { database_path: string; database_bytes: number; 
 interface RecallXPlugin { schema_version: 1; id: string; name: string; version: string; description: string; permissions: ['search:read']; enabled: boolean; installed_at?: string; actions: Array<{ id: string; label: string; query: string; filters: { category?: string; extension?: string } }> }
 interface RecallXOllamaModel { name: string; size: number; modified_at: string }
 interface RecallXOllamaPull { job_id: string; model_name: string; status: 'queued' | 'downloading' | 'complete' | 'failed'; phase: string; progress: number; total: number; completed: number; error?: string }
-interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string; ollama_running: boolean; ollama_models: RecallXOllamaModel[]; answer_model: string }
-interface RecallXDeclutterData { file_count: number; total_bytes: number; by_folder: Array<{ name: string; size_bytes: number }>; by_type: Array<{ name: string; size_bytes: number }>; large_files: RecallXExploreFile[]; forgotten_downloads: Array<RecallXExploreFile & { age_days: number }>; exact_duplicates: RecallXVersionData['exact_duplicates']; recycle_bin_only: boolean }
-interface RecallXRediscoveryData { forgotten: RecallXExploreFile[]; connections: Array<{ older: RecallXExploreFile; recent: RecallXExploreFile; topics: string[]; score: number }>; on_this_day: Array<RecallXExploreFile & { years_ago: number }> }
+interface RecallXModelJob { job_id: string; status: 'queued' | 'downloading' | 'indexing' | 'cancelling' | 'complete' | 'cancelled' | 'failed'; phase: string; indexed_files: number; total_files: number; failed_files: number; downloaded_bytes: number; total_bytes: number; error?: string | null }
+interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string; visual_model: { image_model: string; text_model: string; downloaded: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number }; transcription_model: { model_name: string; downloaded: boolean; runtime_available: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number }; ollama_running: boolean; ollama_models: RecallXOllamaModel[]; answer_model: string }
+interface RecallXDeclutterData { file_count: number; total_bytes: number; estimated_recoverable_bytes: number; redundant_documents: Array<{ similarity: number; files: RecallXExploreFile[] }>; sensitive_files?: RecallXExploreFile[]; by_folder: Array<{ name: string; size_bytes: number }>; by_type: Array<{ name: string; size_bytes: number }>; large_files: RecallXExploreFile[]; forgotten_downloads: Array<RecallXExploreFile & { age_days: number }>; exact_duplicates: RecallXVersionData['exact_duplicates']; recycle_bin_only: boolean }
+interface RecallXCleanupRecord { name: string; original_path: string; size_bytes: number; trashed_at: string }
+interface RecallXRediscoveryData { forgotten: RecallXExploreFile[]; connections: Array<{ older: RecallXExploreFile; recent: RecallXExploreFile; topics: string[]; score: number }>; on_this_day: Array<RecallXExploreFile & { years_ago: number }>; weekly?: Array<RecallXExploreFile & { affinity_score: number }> }
 
 type RecallXDiscoverPayload = { items: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories: Record<string, number>; visual_similarity: string } | RecallXGraphData | RecallXProject[] | RecallXActivityData | RecallXVersionData | RecallXDeclutterData | RecallXRediscoveryData | RecallXAnnotation[]
 
@@ -235,6 +242,14 @@ interface RecallXDesktopBridge {
   runPluginSearch: (pluginId: string, actionId: string) => Promise<RecallXSearchResult[]>
   getPrivacyModels: () => Promise<RecallXPrivacyModels>
   clearPrivacyModel: () => Promise<boolean>
+  startVisualIndex: () => Promise<{ job_id: string } | null>
+  getVisualIndexJob: (jobId: string) => Promise<RecallXModelJob>
+  cancelVisualIndex: (jobId: string) => Promise<RecallXModelJob>
+  removeVisualModel: () => Promise<boolean>
+  startTranscriptionIndex: () => Promise<{ job_id: string } | null>
+  getTranscriptionIndexJob: (jobId: string) => Promise<RecallXModelJob>
+  cancelTranscriptionIndex: (jobId: string) => Promise<RecallXModelJob>
+  removeTranscriptionModel: () => Promise<boolean>
   pullOllamaModel: () => Promise<{ job_id: string }>
   getOllamaPullStatus: (jobId: string) => Promise<RecallXOllamaPull>
   removeOllamaModel: (modelName: string) => Promise<boolean>
@@ -250,7 +265,8 @@ interface RecallXDesktopBridge {
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'): Promise<RecallXDiscoverPayload>
   setFileAnnotation: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => Promise<RecallXAnnotation>
-  moveToTrash: (fileId: number) => Promise<boolean>
+  moveToTrash: (fileId: number) => Promise<RecallXCleanupRecord | false>
+  openRecycleBin: () => Promise<boolean>
   listCollections: () => Promise<RecallXSmartCollection[]>
   createCollection: (collection: { name: string; query: string; folderId?: string; category?: string; sort?: RecallXSearchFilters['sort']; filters?: RecallXSmartCollection['filters'] }) => Promise<RecallXSmartCollection>
   deleteCollection: (collectionId: string) => Promise<unknown>
@@ -275,6 +291,7 @@ interface RecallXDesktopBridge {
   answerQuestion: (query: string, filters?: RecallXSearchFilters, history?: Array<{ role: 'user' | 'assistant'; content: string }>) => Promise<RecallXAnswer>
   onAnswerStream: (callback: (event: RecallXAnswerStreamEvent) => void) => () => void
   getFilePreview: (fileId: number) => Promise<RecallXFilePreview>
+  getFileThumbnail: (fileId: number) => Promise<string | null>
   findSimilarImages: (fileId: number, folderId?: string) => Promise<RecallXSearchResult[]>
   startScan: (folderId: string) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>
   getScan: (scanId: string) => Promise<RecallXScan>

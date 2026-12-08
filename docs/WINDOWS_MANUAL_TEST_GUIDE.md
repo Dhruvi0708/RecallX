@@ -10,7 +10,7 @@ Run these checks on the Windows laptop that will run RecallX. Automated backend 
 4. Confirm the app window opens, the local API shows healthy in Preferences, and no startup error appears.
 5. In Task Manager, note RecallX CPU and memory after it has been idle for 60 seconds. Record Windows build, CPU, RAM, and whether Windows Defender or other scanning is active.
 
-**Expected:** the installed app opens with the current UI, health is available, and idle CPU settles close to zero. **Failure:** installer cannot launch, health remains unavailable, repeated CPU activity continues while idle, or the app exits. Check `%LOCALAPPDATA%\RecallX\logs` and `%LOCALAPPDATA%\RecallX` for local application data; redact private paths before sharing logs.
+**Expected:** the installed app opens with the current UI, health is available, and idle CPU settles close to zero. **Failure:** installer cannot launch, health remains unavailable, repeated CPU activity continues while idle, or the app exits. Check `%LOCALAPPDATA%\RecallX\logs\main.log` and `api.log` for bounded startup and backend diagnostics, and `%LOCALAPPDATA%\RecallX\crashes` for local crash dumps. Crash uploads are disabled. Redact private paths and tokens before sharing logs; never share `local-api.token`.
 
 ## 2. Build a disposable indexing fixture
 
@@ -68,6 +68,20 @@ Use synthetic fixture files and check:
 4. Do not use production or personal libraries for stress testing. Remove the temporary indexed folders through RecallX after recording results.
 
 **Expected:** the app stays responsive, does not delete unseen content merely because a share is offline, and reconciles after reconnect. **Failure:** repeated full scans occur while offline, the UI freezes, or duplicate rows appear after reconnect. Record filesystem type, connection type, error counts, and timings; watcher behavior differs across SMB, USB, FAT/exFAT, and NTFS.
+
+## 7. Optional local image search and transcription
+
+These features are optional. Use synthetic sample images and a short, non-sensitive audio/video clip. Model downloads are initiated only by the Privacy Center action and its native confirmation dialog. The optional faster-whisper runtime is currently not bundled in the installer; transcription should state this clearly and disable its action until a runtime-enabled package is produced.
+
+1. Open Privacy Center and confirm image search reports the approximate model download size, local storage path, and MIT license.
+2. Select **Enable image search**. In the native confirmation, inspect the size and privacy explanation, then cancel once. Confirm no model files appear in `%LOCALAPPDATA%\RecallX` and the status returns idle.
+3. Start it again and accept. Confirm download bytes change, indexing counts advance, and Cancel stops the task without the app freezing. Search for a simple visual description of one fixture image; if quality is poor, record the query and returned files instead of treating it as a pass.
+4. Remove the local image models. Confirm its cache is removed and keyword/OCR search still works. Rescan or add an image while image search is enabled and confirm the watcher refreshes the image embedding without starting another model download.
+5. Confirm transcription clearly reports the optional runtime is unavailable in this build. Do not treat the disabled action as transcription functionality passing.
+6. When testing a runtime-enabled package becomes available, repeat the explicit cancel/accept checks for the approximately 78 MB multilingual tiny model. Transcribe a short fixture with known speech; confirm text is searchable, preview/source timestamps match playback, a modified media file loses the stale transcript, and removal restores the pre-transcription extracted text.
+7. Repeat in offline mode. Existing downloaded models may be used locally; a missing model must not start a network request. Disconnect the network during a confirmed download and verify a clear retryable error and no broken database/index state.
+
+**Expected:** no download occurs before explicit confirmation; progress and cancellation are responsive; actual model weights pass integrity checks; media and images never leave the device; removal clears derived data while preserving original files. **Failure:** a cancel still downloads, a model silently pulls while scanning, the local path is outside the app-data directory, hashes fail without a clear error, or model removal alters originals. Attach the visible status and redacted app logs; do not attach personal files or model cache contents.
 
 ## Result template
 

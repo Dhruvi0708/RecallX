@@ -8,9 +8,12 @@ import sqlite3
 import os
 import json
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from collections import Counter, defaultdict
 import hmac
+import importlib.util
+import logging
 from typing import Literal
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -22,11 +25,17 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from recallx_api.scanner import resolve_folder, scan_folder
-from recallx_api.visual_search import hash_distance, perceptual_hash
+from recallx_api.visual_search import (
+    CLIP_APPROX_DOWNLOAD_BYTES, CLIP_IMAGE_MODEL, CLIP_TEXT_MODEL, ModelDownloadCancelled as VisualDownloadCancelled,
+    clear_visual_model_cache, clip_image_embedding, clip_text_embedding, download_clip_models,
+    hash_distance, perceptual_hash, prepare_clip_models,
+    visual_model_cache_bytes, visual_model_cache_path, visual_models_available,
+)
+from recallx_api import transcription
 from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query, configure_runtime
 from recallx_api import text_extraction
 from recallx_api.storage import (
-    begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan,
+    begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan, indexed_file_metadata,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files, get_indexed_file_text,
@@ -39,10 +48,30 @@ from recallx_api.storage import (
     get_runtime_preferences, set_runtime_preferences,
     list_plugins, install_plugin, remove_plugin, run_plugin_search,
     clear_semantic_index,
+    database_path, get_local_model_preferences, set_local_model_preference, visual_files_to_index,
+    visual_index_totals, save_visual_embedding, visual_embedding_search, transcription_files_to_index,
+    transcription_index_totals, save_media_transcript, media_transcript,
+    clear_visual_embeddings, clear_media_transcripts,
 )
 from recallx_api.watcher import watcher
 
-app = FastAPI(title="RecallX Local API", version="0.3.0")
+logger = logging.getLogger(__name__)
+
+@asynccontextmanager
+async def app_lifespan(_: FastAPI):
+    """Configure local processing and stop background watchers on API shutdown."""
+    preferences = get_runtime_preferences()
+    configure_runtime(**preferences)
+    text_extraction.OCR_DPI = 110 if preferences["processing_mode"] == "quiet" else 160
+    watcher.on_index_change = _queue_enabled_model_refresh
+    watcher.start()
+    try:
+        yield
+    finally:
+        watcher.stop()
+
+
+app = FastAPI(title="RecallX Local API", version="0.3.0", lifespan=app_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -108,6 +137,11 @@ class RuntimePreferencesRequest(BaseModel):
     processing_mode: Literal["balanced", "quiet"] = "balanced"
 
 
+class LocalModelActionRequest(BaseModel):
+    confirmed: bool = False
+    enabled: bool | None = None
+
+
 class PluginManifestRequest(BaseModel):
     manifest: dict[str, object]
 
@@ -151,9 +185,18 @@ class ScanJob:
 
 _jobs: dict[str, ScanJob] = {}
 _jobs_lock = threading.Lock()
+_indexing_start_lock = threading.Lock()
 _TERMINAL_STATES = {"complete", "cancelled", "error"}
 _semantic_jobs: dict[str, dict[str, object]] = {}
 _semantic_jobs_lock = threading.Lock()
+_visual_jobs: dict[str, dict[str, object]] = {}
+_visual_jobs_lock = threading.Lock()
+_transcription_jobs: dict[str, dict[str, object]] = {}
+_transcription_jobs_lock = threading.Lock()
+
+
+def _model_job_public(job: dict[str, object]) -> dict[str, object]:
+    return {key: value for key, value in job.items() if key != "cancel_event"}
 
 
 def _snapshot(job: ScanJob) -> dict[str, object]:
@@ -187,7 +230,11 @@ def _run_scan(scan_id: str) -> None:
         def store_batch(batch: list[dict[str, object]]) -> None:
             stage_files(scan_id, job.folder_id, batch)
 
-        result = scan_folder(job.folder_path, update_progress, job.cancel_event, store_batch)
+        existing_files = {
+            path.replace("\\", "/").casefold(): metadata
+            for path, metadata in indexed_file_metadata(job.folder_id).items()
+        }
+        result = scan_folder(job.folder_path, update_progress, job.cancel_event, store_batch, existing_files)
         if result["status"] == "complete":
             finish_scan(scan_id, job.folder_id, result)
         else:
@@ -202,15 +249,38 @@ def _run_scan(scan_id: str) -> None:
             job.errors_count = int(result["errors_count"])
             job.file_types = dict(result["file_types"])
             job.files = list(result["files"])
+        if result["status"] == "complete":
+            _queue_enabled_model_refresh()
     except Exception:
         try:
             end_scan(scan_id, "error")
-        except sqlite3.Error:
+        except Exception:
             pass
         with _jobs_lock:
             job.status = "error"
             job.error = "The folder could not be indexed. Check file access and available disk space, then try again."
         watcher.watch(job.folder_id, job.folder_path)
+
+
+def _queue_enabled_model_refresh() -> None:
+    """Refresh optional local indexes after scans, without ever initiating downloads."""
+    preferences = get_local_model_preferences()
+    if preferences.get("visual_search_enabled") and visual_models_available():
+        with _visual_jobs_lock:
+            active = any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _visual_jobs.values())
+            if not active:
+                job_id = uuid.uuid4().hex
+                totals = visual_index_totals(CLIP_IMAGE_MODEL)
+                _visual_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Refreshing new images", "indexed_files": totals["indexed_files"], "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(), "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event()}
+                threading.Thread(target=_run_visual_index, args=(job_id, False), daemon=True, name="recallx-visual-refresh").start()
+    if preferences.get("transcription_enabled") and transcription.model_is_downloaded() and importlib.util.find_spec("faster_whisper"):
+        with _transcription_jobs_lock:
+            active = any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _transcription_jobs.values())
+            if not active:
+                job_id = uuid.uuid4().hex
+                totals = transcription_index_totals(transcription.MODEL_NAME)
+                _transcription_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Refreshing new media", "indexed_files": totals["indexed_files"], "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": transcription.model_cache_bytes(), "total_bytes": transcription.MODEL_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event()}
+                threading.Thread(target=_run_transcription_index, args=(job_id, False), daemon=True, name="recallx-transcript-refresh").start()
 
 
 def _run_semantic_index(job_id: str) -> None:
@@ -252,24 +322,177 @@ def _run_semantic_index(job_id: str) -> None:
             job.update(status="failed", error=message)
 
 
+def _run_visual_index(job_id: str, confirmed_download: bool) -> None:
+    with _visual_jobs_lock:
+        job = _visual_jobs[job_id]
+        cancel_event = job["cancel_event"]
+        job.update(status="downloading", phase="Preparing pinned CLIP models")
+    try:
+        if not visual_models_available():
+            if not confirmed_download:
+                raise PermissionError("Confirm the local CLIP model download before continuing.")
+            if get_runtime_preferences()["offline_mode"]:
+                raise ConnectionError("Turn off offline mode before downloading the CLIP models.")
+            def update_download_progress(_amount: int) -> None:
+                with _visual_jobs_lock:
+                    job["downloaded_bytes"] = visual_model_cache_bytes()
+            download_clip_models(update_download_progress, cancel_event)
+        if cancel_event.is_set():
+            job.update(status="cancelled", phase="Download cancelled")
+            return
+        prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
+        set_local_model_preference("visual_search_enabled", True)
+        totals = visual_index_totals(CLIP_IMAGE_MODEL)
+        job.update(status="indexing", phase="Indexing local images", total_files=totals["total_files"], indexed_files=totals["indexed_files"])
+        last_id = 0
+        failed = 0
+        while not cancel_event.is_set():
+            batch = visual_files_to_index(CLIP_IMAGE_MODEL, last_id, limit=8)
+            if not batch:
+                break
+            for item in batch:
+                if cancel_event.is_set():
+                    break
+                file_id = int(item["file_id"])
+                last_id = file_id
+                try:
+                    from PIL import Image
+
+                    with Image.open(str(item["path"])) as image:
+                        if image.width * image.height > text_extraction.MAX_IMAGE_PIXELS:
+                            failed += 1
+                            continue
+                        image.verify()
+                    vector = clip_image_embedding(str(item["path"]))
+                    save_visual_embedding(file_id, CLIP_IMAGE_MODEL, str(item["source_hash"]), vector)
+                except Exception:
+                    failed += 1
+                totals = visual_index_totals(CLIP_IMAGE_MODEL)
+                job.update(indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+        if cancel_event.is_set():
+            job.update(status="cancelled", phase="Image indexing cancelled")
+        else:
+            totals = visual_index_totals(CLIP_IMAGE_MODEL)
+            job.update(status="complete", phase="Image search is ready", indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+    except VisualDownloadCancelled:
+        job.update(status="cancelled", phase="Model download cancelled")
+    except Exception as error:
+        job.update(status="failed", error=str(error)[:500], phase="Image indexing failed")
+
+
+def _run_transcription_index(job_id: str, confirmed_download: bool) -> None:
+    with _transcription_jobs_lock:
+        job = _transcription_jobs[job_id]
+        cancel_event = job["cancel_event"]
+        job.update(status="downloading", phase="Preparing the pinned multilingual model")
+    try:
+        if not importlib.util.find_spec("faster_whisper"):
+            raise RuntimeError("The optional faster-whisper component is not installed in this RecallX build.")
+        if not transcription.model_is_downloaded():
+            if not confirmed_download:
+                raise PermissionError("Confirm the local transcription model download before continuing.")
+            if get_runtime_preferences()["offline_mode"]:
+                raise ConnectionError("Turn off offline mode before downloading the transcription model.")
+            def update_download_progress(_amount: int) -> None:
+                with _transcription_jobs_lock:
+                    job["downloaded_bytes"] = transcription.model_cache_bytes()
+            transcription.download_model(update_download_progress, cancel_event)
+        if cancel_event.is_set():
+            job.update(status="cancelled", phase="Model download cancelled")
+            return
+        cpu_threads = 1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2
+        transcription.prepare_model(cpu_threads=cpu_threads)
+        set_local_model_preference("transcription_enabled", True)
+        totals = transcription_index_totals(transcription.MODEL_NAME)
+        job.update(status="indexing", phase="Transcribing local audio and video", total_files=totals["total_files"], indexed_files=totals["indexed_files"])
+        last_id = 0
+        failed = 0
+        while not cancel_event.is_set():
+            batch = transcription_files_to_index(transcription.MODEL_NAME, last_id, limit=2)
+            if not batch:
+                break
+            for item in batch:
+                if cancel_event.is_set():
+                    break
+                file_id = int(item["file_id"])
+                last_id = file_id
+                try:
+                    result = transcription.transcribe_file(Path(str(item["path"])), cancel_event, cpu_threads=cpu_threads)
+                    if result["cancelled"]:
+                        break
+                    if not result["text"]:
+                        failed += 1
+                    else:
+                        save_media_transcript(
+                            file_id, str(item["source_hash"]), transcription.MODEL_NAME,
+                            str(result["language"]) if result["language"] else None,
+                            float(result["duration_seconds"]), str(result["text"]), result["segments"],
+                        )
+                except Exception:
+                    failed += 1
+                totals = transcription_index_totals(transcription.MODEL_NAME)
+                job.update(indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+        if cancel_event.is_set():
+            job.update(status="cancelled", phase="Transcription cancelled")
+        else:
+            totals = transcription_index_totals(transcription.MODEL_NAME)
+            job.update(status="complete", phase="Transcription is ready", indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+    except transcription.ModelDownloadCancelled:
+        job.update(status="cancelled", phase="Model download cancelled")
+    except Exception as error:
+        job.update(status="failed", error=str(error)[:500], phase="Transcription failed")
+
+
 @app.get("/api/health", tags=["system"])
 def health_check() -> dict[str, str]:
     """Report that the local API is accepting requests."""
     return {"status": "ok", "service": "recallx-local-api"}
 
 
-@app.on_event("startup")
-def start_folder_watchers() -> None:
-    """Resume monitoring explicitly selected libraries whenever RecallX starts."""
-    preferences = get_runtime_preferences()
-    configure_runtime(**preferences)
-    text_extraction.OCR_DPI = 110 if preferences["processing_mode"] == "quiet" else 160
-    watcher.start()
+def _visual_query_results(
+    query: str, folder_id: str | None = None, category: str | None = None,
+    modified_after: str | None = None, modified_before: str | None = None,
+    min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
+    file_ids: list[int] | None = None, dominant_color: str | None = None,
+) -> list[dict[str, object]]:
+    preferences = get_local_model_preferences()
+    if not preferences["visual_search_enabled"] or not visual_models_available() or category not in {None, "Image"} or not query.strip():
+        return []
+    try:
+        prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
+        return visual_embedding_search(
+            CLIP_IMAGE_MODEL, clip_text_embedding(query), folder_id, dominant_color=dominant_color,
+            modified_after=modified_after, modified_before=modified_before, min_size=min_size,
+            max_size=max_size, extension=extension, file_ids=file_ids,
+        )
+    except (OSError, ValueError, RuntimeError, ImportError):
+        logger.exception("Optional local visual search was unavailable; keyword and meaning search continue.")
+        return []
 
 
-@app.on_event("shutdown")
-def stop_folder_watchers() -> None:
-    watcher.stop()
+def _merge_visual_results(lexical: list[dict[str, object]], semantic: list[dict[str, object]], visual: list[dict[str, object]], *, visual_weight: float = 0.2) -> list[dict[str, object]]:
+    lexical_weight = 0.8
+    weighted = [("keyword", lexical, lexical_weight * 0.62), ("meaning", semantic, lexical_weight * 0.38), ("visual", visual, visual_weight)]
+    merged: dict[int, dict[str, object]] = {}
+    k = 60
+    for source, rows, weight in weighted:
+        for rank, row in enumerate(rows, 1):
+            file_id = int(row["file_id"])
+            item = merged.get(file_id)
+            if item is None:
+                item = {**row, "score": 0.0, "match_type": source}
+                merged[file_id] = item
+            else:
+                old_type = str(item.get("match_type", ""))
+                item["match_type"] = "both" if old_type in {"keyword", "meaning"} and source in {"keyword", "meaning"} else "visual+" + source if "visual" in {old_type, source} else "both"
+                if source == "keyword":
+                    item["snippet"] = row["snippet"]
+            item["score"] = float(item["score"]) + weight / (k + rank)
+            item["match_reasons"] = list(dict.fromkeys([*item.get("match_reasons", []), *row.get("match_reasons", [])]))
+    max_score = max(0.8 * 1.45 * 0.62, 0.8 * 0.38, visual_weight) / (k + 1)
+    for item in merged.values():
+        item["score"] = round(min(1.0, float(item["score"]) / max_score), 5)
+    return sorted(merged.values(), key=lambda item: float(item["score"]), reverse=True)[:100]
 
 
 @app.get("/api/indexing/status", tags=["scans"])
@@ -281,23 +504,26 @@ def indexing_status() -> dict[str, object]:
 @app.post("/api/scans", status_code=202, tags=["scans"])
 def start_scan(request: StartScanRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
     """Start a local metadata and text scan for a user-selected folder."""
-    with _semantic_jobs_lock:
-        if any(job["status"] in {"queued", "indexing"} for job in _semantic_jobs.values()):
-            raise HTTPException(status_code=409, detail="Wait for meaning indexing to finish before scanning another folder.")
     try:
         folder = resolve_folder(request.folder_path)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     scan_id = uuid.uuid4().hex
-    try:
-        folder_id, folder_name = begin_scan(scan_id, folder)
-    except (OSError, ValueError, sqlite3.Error) as error:
-        raise HTTPException(status_code=500, detail="The local index could not be opened.") from error
-    job = ScanJob(scan_id=scan_id, folder_id=folder_id, folder_name=folder_name, folder_path=str(folder))
+    with _indexing_start_lock:
+        with _semantic_jobs_lock:
+            if any(job["status"] in {"queued", "indexing"} for job in _semantic_jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for meaning indexing to finish before scanning another folder.")
+        with _jobs_lock:
+            if any(job.status not in _TERMINAL_STATES for job in _jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for the current folder scan to finish before starting another.")
+            try:
+                folder_id, folder_name = begin_scan(scan_id, folder)
+            except (OSError, ValueError, sqlite3.Error) as error:
+                raise HTTPException(status_code=500, detail="The local index could not be opened.") from error
+            job = ScanJob(scan_id=scan_id, folder_id=folder_id, folder_name=folder_name, folder_path=str(folder))
+            _jobs[scan_id] = job
     watcher.unwatch(folder_id)
-    with _jobs_lock:
-        _jobs[scan_id] = job
     background_tasks.add_task(_run_scan, scan_id)
     return {"scan_id": scan_id, "folder_id": folder_id, "folder_name": job.folder_name, "status": job.status}
 
@@ -410,8 +636,22 @@ def get_local_model_storage() -> dict[str, object]:
     except OSError:
         size_bytes = 0
     ollama = local_answer_status()
+    preferences = get_local_model_preferences()
+    visual_totals = visual_index_totals(CLIP_IMAGE_MODEL)
+    transcript_totals = transcription_index_totals(transcription.MODEL_NAME)
     return {"model_name": MODEL_NAME, "cache_path": str(cache), "cache_bytes": size_bytes,
             "downloaded": size_bytes > 0, "semantic_status": get_semantic_status()["status"],
+            "visual_model": {"image_model": CLIP_IMAGE_MODEL, "text_model": CLIP_TEXT_MODEL,
+                             "downloaded": visual_models_available(), "cache_path": str(visual_model_cache_path()),
+                             "cache_bytes": visual_model_cache_bytes(), "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES,
+                             "enabled": preferences["visual_search_enabled"], **visual_totals},
+            "transcription_model": {"model_name": transcription.MODEL_NAME,
+                                    "downloaded": transcription.model_is_downloaded(),
+                                    "runtime_available": importlib.util.find_spec("faster_whisper") is not None,
+                                    "cache_path": str(transcription.model_cache_path()),
+                                    "cache_bytes": transcription.model_cache_bytes(),
+                                    "approx_download_bytes": transcription.MODEL_DOWNLOAD_BYTES,
+                                    "enabled": preferences["transcription_enabled"], **transcript_totals},
             "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL}
 
 
@@ -425,6 +665,144 @@ def remove_local_embedding_model() -> dict[str, object]:
         clear_semantic_index()
     except OSError as error:
         raise HTTPException(status_code=500, detail="The local model cache could not be removed.") from error
+    return {"removed": True, "bytes_removed": removed}
+
+
+@app.post("/api/visual/index", status_code=202, tags=["visual search"])
+def start_visual_index(request: LocalModelActionRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
+    if not visual_models_available() and not request.confirmed:
+        raise HTTPException(status_code=428, detail="Confirm downloading approximately 606 MB of local CLIP models before continuing.")
+    if not visual_models_available() and get_runtime_preferences()["offline_mode"]:
+        raise HTTPException(status_code=409, detail="Turn off offline mode before downloading CLIP models.")
+    with _indexing_start_lock:
+        with _jobs_lock:
+            if any(job.status not in _TERMINAL_STATES for job in _jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for folder indexing to finish before building visual search.")
+        with _visual_jobs_lock:
+            active = next((job for job in _visual_jobs.values() if job["status"] in {"queued", "downloading", "indexing", "cancelling"}), None)
+            if active:
+                return {"job_id": str(active["job_id"])}
+            job_id = uuid.uuid4().hex
+            totals = visual_index_totals(CLIP_IMAGE_MODEL)
+            _visual_jobs[job_id] = {
+                "job_id": job_id, "status": "queued", "phase": "Queued", "indexed_files": totals["indexed_files"],
+                "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(),
+                "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event(),
+            }
+    background_tasks.add_task(_run_visual_index, job_id, request.confirmed)
+    return {"job_id": job_id}
+
+
+@app.get("/api/visual/status", tags=["visual search"])
+def visual_search_status() -> dict[str, object]:
+    totals = visual_index_totals(CLIP_IMAGE_MODEL)
+    return {"model_name": CLIP_IMAGE_MODEL, "text_model_name": CLIP_TEXT_MODEL,
+            "downloaded": visual_models_available(), "cache_bytes": visual_model_cache_bytes(),
+            "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES, **totals}
+
+
+@app.get("/api/visual/index/{job_id}", tags=["visual search"])
+def get_visual_index_job(job_id: str) -> dict[str, object]:
+    with _visual_jobs_lock:
+        job = _visual_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Visual indexing job not found.")
+        job["downloaded_bytes"] = visual_model_cache_bytes()
+        return _model_job_public(job)
+
+
+@app.delete("/api/visual/index/{job_id}", tags=["visual search"])
+def cancel_visual_index_job(job_id: str) -> dict[str, object]:
+    with _visual_jobs_lock:
+        job = _visual_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Visual indexing job not found.")
+        if job["status"] in {"queued", "downloading", "indexing"}:
+            job["cancel_event"].set()
+            job["status"] = "cancelling"
+    return _model_job_public(job)
+
+
+@app.delete("/api/privacy/visual-model", tags=["privacy"])
+def remove_visual_model() -> dict[str, object]:
+    with _visual_jobs_lock:
+        if any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _visual_jobs.values()):
+            raise HTTPException(status_code=409, detail="Cancel the active visual search job before removing its model.")
+    try:
+        loaded = clear_visual_model_cache()
+        clear_visual_embeddings()
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="The local vision model could not be removed.") from error
+    return {"removed": True, "bytes_removed": loaded}
+
+
+@app.post("/api/transcription/index", status_code=202, tags=["transcription"])
+def start_transcription_index(request: LocalModelActionRequest, background_tasks: BackgroundTasks) -> dict[str, str]:
+    if not importlib.util.find_spec("faster_whisper"):
+        raise HTTPException(status_code=503, detail="The optional faster-whisper component is not installed in this RecallX build.")
+    if not transcription.model_is_downloaded() and not request.confirmed:
+        raise HTTPException(status_code=428, detail="Confirm downloading the approximately 78 MB local multilingual transcription model before continuing.")
+    if not transcription.model_is_downloaded() and get_runtime_preferences()["offline_mode"]:
+        raise HTTPException(status_code=409, detail="Turn off offline mode before downloading the transcription model.")
+    with _indexing_start_lock:
+        with _jobs_lock:
+            if any(job.status not in _TERMINAL_STATES for job in _jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for folder indexing to finish before transcribing media.")
+        with _transcription_jobs_lock:
+            active = next((job for job in _transcription_jobs.values() if job["status"] in {"queued", "downloading", "indexing", "cancelling"}), None)
+            if active:
+                return {"job_id": str(active["job_id"])}
+            job_id = uuid.uuid4().hex
+            totals = transcription_index_totals(transcription.MODEL_NAME)
+            _transcription_jobs[job_id] = {
+                "job_id": job_id, "status": "queued", "phase": "Queued", "indexed_files": totals["indexed_files"],
+                "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": transcription.model_cache_bytes(),
+                "total_bytes": transcription.MODEL_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event(),
+            }
+    background_tasks.add_task(_run_transcription_index, job_id, request.confirmed)
+    return {"job_id": job_id}
+
+
+@app.get("/api/transcription/index/{job_id}", tags=["transcription"])
+def get_transcription_index_job(job_id: str) -> dict[str, object]:
+    with _transcription_jobs_lock:
+        job = _transcription_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Transcription job not found.")
+        job["downloaded_bytes"] = transcription.model_cache_bytes()
+        return _model_job_public(job)
+
+
+@app.delete("/api/transcription/index/{job_id}", tags=["transcription"])
+def cancel_transcription_index_job(job_id: str) -> dict[str, object]:
+    with _transcription_jobs_lock:
+        job = _transcription_jobs.get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Transcription job not found.")
+        if job["status"] in {"queued", "downloading", "indexing"}:
+            job["cancel_event"].set()
+            job["status"] = "cancelling"
+    return _model_job_public(job)
+
+
+@app.put("/api/transcription/preferences", tags=["transcription"])
+def set_transcription_preference(request: LocalModelActionRequest) -> dict[str, bool]:
+    if request.enabled is None:
+        raise HTTPException(status_code=422, detail="Choose whether local transcription is enabled.")
+    set_local_model_preference("transcription_enabled", request.enabled)
+    return get_local_model_preferences()
+
+
+@app.delete("/api/privacy/transcription-model", tags=["privacy"])
+def remove_transcription_model() -> dict[str, object]:
+    with _transcription_jobs_lock:
+        if any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _transcription_jobs.values()):
+            raise HTTPException(status_code=409, detail="Cancel the active transcription job before removing its model.")
+    try:
+        removed = transcription.clear_model_cache()
+        clear_media_transcripts()
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="The local transcription model could not be removed.") from error
     return {"removed": True, "bytes_removed": removed}
 
 
@@ -480,15 +858,23 @@ def search_library(
     modified_after: str | None = None, modified_before: str | None = None,
     min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
     file_ids: list[int] | None = Query(default=None),
+    dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     """Search indexed names, paths, and extracted text using SQLite FTS5."""
-    has_filters = any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None))
+    has_filters = any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None, dominant_color))
     if (not q.strip() and not has_filters) or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
     try:
-        return search_files(q, folder_id, category=category, sort=sort, modified_after=modified_after,
-                            modified_before=modified_before, min_size=min_size, max_size=max_size,
-                            extension=extension, file_ids=file_ids)
+        lexical = search_files(q, folder_id, category=category, sort="relevance", modified_after=modified_after,
+                               modified_before=modified_before, min_size=min_size, max_size=max_size,
+                               extension=extension, file_ids=file_ids, dominant_color=dominant_color)
+        visual = _visual_query_results(q, folder_id, category, modified_after, modified_before, min_size, max_size, extension, file_ids, dominant_color)
+        results = _merge_visual_results(lexical, [], visual) if visual else lexical
+        if sort == "recent":
+            results.sort(key=lambda item: (str(item["modified_at"]), float(item.get("score", 0))), reverse=True)
+        elif sort == "name":
+            results.sort(key=lambda item: (str(item["name"]).casefold(), -float(item.get("score", 0))))
+        return results
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The search query could not be parsed.") from error
 
@@ -636,6 +1022,54 @@ def discover_projects() -> list[dict[str, object]]:
             "topics": [term for term, _ in vocabulary.most_common(5)],
             "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
         })
+    # Add cross-folder topic clusters. Candidate pairs come from a small inverted index,
+    # keeping the local grouping pass bounded instead of comparing every file pair.
+    semantic_files = [item for item in files if str(item["text"]).strip()][:320]
+    terms = [set(_explore_terms(f"{item['name']} {item['text']}", 12)) for item in semantic_files]
+    postings: dict[str, list[int]] = defaultdict(list)
+    for index, vocabulary in enumerate(terms):
+        for term in vocabulary:
+            postings[term].append(index)
+    parents = list(range(len(semantic_files)))
+
+    def root(index: int) -> int:
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    comparisons: set[tuple[int, int]] = set()
+    for indices in postings.values():
+        for offset, left in enumerate(indices):
+            for right in indices[offset + 1:]:
+                if semantic_files[left]["folder_id"] != semantic_files[right]["folder_id"]:
+                    comparisons.add((left, right))
+    for left, right in comparisons:
+        shared = terms[left] & terms[right]
+        union = terms[left] | terms[right]
+        if len(shared) >= 3 and len(shared) / max(1, len(union)) >= 0.12:
+            a, b = root(left), root(right)
+            if a != b:
+                parents[b] = a
+    clusters: dict[int, list[dict[str, object]]] = defaultdict(list)
+    for index, item in enumerate(semantic_files):
+        clusters[root(index)].append(item)
+    existing_sets = {frozenset(file["file_id"] for file in project["files"]) for project in projects}
+    for members in clusters.values():
+        if len(members) < 3 or len({item["folder_id"] for item in members}) < 2:
+            continue
+        member_ids = frozenset(item["file_id"] for item in members)
+        if member_ids in existing_sets:
+            continue
+        vocabulary = Counter(term for item in members for term in _explore_terms(f"{item['name']} {item['text']}", 8))
+        topics = [term for term, _ in vocabulary.most_common(5)]
+        name = " · ".join(term.title() for term in topics[:2]) or "Related workspace"
+        projects.append({
+            "id": "topic:" + ",".join(str(value) for value in sorted(member_ids)), "name": name,
+            "folder_name": f"{len({item['folder_name'] for item in members})} folders", "summary": ", ".join(topics),
+            "file_count": len(members), "updated_at": max(str(item["modified_at"]) for item in members), "topics": topics,
+            "files": [{key: item[key] for key in ("file_id", "name", "relative_path", "extension", "category", "modified_at", "size_bytes")} for item in sorted(members, key=lambda value: str(value["modified_at"]), reverse=True)[:30]],
+        })
     return sorted(projects, key=lambda item: str(item["updated_at"]), reverse=True)[:100]
 
 
@@ -651,21 +1085,24 @@ def discover_activity() -> dict[str, object]:
         except ValueError:
             continue
         if not sessions or (current - datetime.fromisoformat(str(sessions[-1]["ended_at"]))).total_seconds() > 1800:
-            sessions.append({"started_at": timestamp, "ended_at": timestamp, "event_count": 0, "files": [], "file_ids": [], "folder_name": item["folder_name"]})
+            sessions.append({"started_at": timestamp, "ended_at": timestamp, "event_count": 0, "files": [], "file_ids": [], "event_types": {}, "folder_name": item["folder_name"]})
         session = sessions[-1]
         session["ended_at"] = timestamp
         session["event_count"] = int(session["event_count"]) + 1
+        event_types = session["event_types"]
+        event_types[str(item["event_type"])] = int(event_types.get(str(item["event_type"]), 0)) + 1
         label = str(item["relative_path"])
         if label not in session["files"]:
             session["files"].append(label)
             if item.get("file_id") is not None:
                 session["file_ids"].append(int(item["file_id"]))
-    return {"events": events, "sessions": [{**session, "files": session["files"][:12], "file_ids": session["file_ids"][:12]} for session in reversed(sessions[-100:])], "retention_limit": 20000}
+    return {"events": events, "sessions": [{**session, "files": session["files"][:40], "file_ids": session["file_ids"][:40]} for session in reversed(sessions[-100:])], "retention_limit": 20000}
 
 
 @app.get("/api/discover/versions", tags=["document versions"])
 def discover_versions() -> dict[str, object]:
-    files = [item for item in explore_files(1200) if len(str(item["text"]).strip()) > 40]
+    all_files = explore_files(1200)
+    files = [item for item in all_files if len(str(item["text"]).strip()) > 40]
     exact = exact_duplicate_groups()
     near = []
     candidates = files[:180]
@@ -686,7 +1123,30 @@ def discover_versions() -> dict[str, object]:
             if score >= 0.72:
                 near.append({"similarity": round(score, 3), "files": [{key: a[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}, {key: b[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}]})
     near.sort(key=lambda item: float(item["similarity"]), reverse=True)
-    return {"exact_duplicates": exact, "near_duplicates": near[:100], "checked_text_files": len(candidates)}
+    images = [item for item in all_files if item["category"] == "Image" and item.get("image_hash")][:180]
+    similar_images = []
+    for left in range(len(images)):
+        for right in range(left + 1, len(images)):
+            distance = hash_distance(str(images[left]["image_hash"]), str(images[right]["image_hash"]))
+            if distance <= 12:
+                score = 1 - distance / 64
+                similar_images.append({"similarity": round(score, 3), "distance": distance, "files": [
+                    {key: images[index][key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}
+                    for index in (left, right)
+                ]})
+    similar_images.sort(key=lambda item: int(item["distance"]))
+    timeline: dict[tuple[str, str], list[dict[str, object]]] = defaultdict(list)
+    event_folder_names: dict[str, str] = {}
+    for event in activity_timeline(1000):
+        key = (str(event["folder_id"]), str(event["relative_path"]))
+        timeline[key].append({"event_type": event["event_type"], "observed_at": event["observed_at"], "file_id": event["file_id"]})
+        event_folder_names[key[0]] = str(event["folder_name"])
+    version_timeline = [{"folder_id": folder_id, "folder_name": event_folder_names.get(folder_id, ""), "relative_path": relative_path,
+                         "events": sorted(events, key=lambda item: str(item["observed_at"]), reverse=True)}
+                        for (folder_id, relative_path), events in timeline.items() if len(events) > 1]
+    version_timeline.sort(key=lambda item: str(item["events"][0]["observed_at"]), reverse=True)
+    return {"exact_duplicates": exact, "near_duplicates": near[:100], "similar_images": similar_images[:100],
+            "version_timeline": version_timeline[:100], "checked_text_files": len(candidates), "checked_images": len(images)}
 
 
 @app.get("/api/discover/declutter", tags=["digital declutter"])
@@ -710,11 +1170,36 @@ def discover_declutter() -> dict[str, object]:
         if age >= 180 and ("download" in path_text or int(item["size_bytes"]) > 25 * 1024 * 1024):
             forgotten.append({**item, "age_days": age})
     forgotten.sort(key=lambda item: (int(item["age_days"]), int(item["size_bytes"])), reverse=True)
+    duplicate_groups = exact_duplicate_groups()
+    recoverable_bytes = sum(sum(int(copy.get("size_bytes", 0)) for copy in group["files"][1:]) for group in duplicate_groups)
+    text_candidates = [item for item in files if item["category"] != "Image" and len(str(item["text"]).strip()) > 80][:150]
+    vocabularies = [set(_explore_terms(str(item["text"]), 240)) for item in text_candidates]
+    redundant_documents = []
+    for left in range(len(text_candidates)):
+        if len(vocabularies[left]) < 12:
+            continue
+        for right in range(left + 1, len(text_candidates)):
+            if text_candidates[left].get("content_hash") and text_candidates[left].get("content_hash") == text_candidates[right].get("content_hash"):
+                continue
+            if len(vocabularies[right]) < 12:
+                continue
+            similarity = len(vocabularies[left] & vocabularies[right]) / max(1, len(vocabularies[left] | vocabularies[right]))
+            if similarity >= 0.8:
+                redundant_documents.append({"similarity": round(similarity, 3), "files": [
+                    {key: text_candidates[index][key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}
+                    for index in (left, right)
+                ]})
+    redundant_documents.sort(key=lambda item: float(item["similarity"]), reverse=True)
+    sensitive_patterns = re.compile(r"(?:^|[/\\])(?:\.ssh|\.aws|\.gnupg|credentials?|private[_ -]?keys?|recovery|wallet|passwords?|secrets?)(?:[/\\]|$)|(?:password|private[_ -]?key|recovery[_ -]?phrase|tax[_ -]?(?:return|document)|bank[_ -]?statement)", re.IGNORECASE)
+    sensitive_files = [{key: item[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}
+                       for item in files if sensitive_patterns.search(f"{item['relative_path']} {item['name']}")][:100]
     return {
         "file_count": len(files), "total_bytes": total_bytes,
         "by_folder": [{"name": name, "size_bytes": size} for name, size in sorted(by_folder.items(), key=lambda row: row[1], reverse=True)],
         "by_type": [{"name": name, "size_bytes": size} for name, size in sorted(by_type.items(), key=lambda row: row[1], reverse=True)[:20]],
-        "large_files": large, "forgotten_downloads": forgotten[:100], "exact_duplicates": exact_duplicate_groups(),
+        "large_files": large, "forgotten_downloads": forgotten[:100], "exact_duplicates": duplicate_groups,
+        "redundant_documents": redundant_documents[:50], "estimated_recoverable_bytes": recoverable_bytes,
+        "sensitive_files": sensitive_files,
         "recycle_bin_only": True,
     }
 
@@ -738,8 +1223,23 @@ def discover_rediscovery() -> dict[str, object]:
             recent_files.append(item)
         if modified.month == now.month and modified.day == now.day and age >= 365:
             on_this_day.append({**item, "years_ago": max(1, age // 365)})
-    pinned_ids = {int(item["file_id"]) for item in get_file_annotations() if item["pinned"]}
+    saved_memories = [item for item in get_file_annotations() if item["pinned"]]
+    pinned_ids = {int(item["file_id"]) for item in saved_memories}
+    saved_topics = {tag.casefold() for item in saved_memories for tag in item["tags"]}
+    for item in saved_memories:
+        saved_topics.update(_explore_terms(f"{item['name']} {item['note']}", 12))
     forgotten = sorted((item for item in old_files if int(item["file_id"]) not in pinned_ids), key=lambda item: str(item["modified_at"]))[:30]
+    weekly_candidates = []
+    for item in files:
+        try:
+            age_days = (now - datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))).days
+        except ValueError:
+            continue
+        if 1 <= age_days <= 90 and int(item["file_id"]) not in pinned_ids:
+            topics = set(_explore_terms(f"{item['name']} {item['text']}", 30))
+            affinity = len(topics & saved_topics)
+            weekly_candidates.append((affinity * 4 + max(0, 30 - age_days) / 30, item))
+    weekly_candidates.sort(key=lambda pair: (pair[0], str(pair[1]["modified_at"])), reverse=True)
     connections = []
     term_map = {int(item["file_id"]): set(_explore_terms(f"{item['name']} {item['text']}", 30)) for item in [*forgotten[:100], *recent_files]}
     for old in forgotten[:100]:
@@ -761,7 +1261,8 @@ def discover_rediscovery() -> dict[str, object]:
                                 "topics": sorted(old_terms & term_map.get(int(best["file_id"]), set()))[:5], "score": round(best_score, 3)})
     connections.sort(key=lambda item: float(item["score"]), reverse=True)
     return {"forgotten": [{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")} for item in forgotten],
-            "connections": connections[:30], "on_this_day": [{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "years_ago")} for item in on_this_day[:30]]}
+            "connections": connections[:30], "on_this_day": [{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "years_ago")} for item in on_this_day[:30]],
+            "weekly": [{**{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")}, "affinity_score": round(score, 2)} for score, item in weekly_candidates[:5]]}
 
 
 @app.get("/api/discover/favorites", tags=["library"])
@@ -795,7 +1296,7 @@ def post_smart_collection(request: SmartCollectionRequest) -> dict[str, object]:
     query = request.query.strip()
     if not name or not query:
         raise HTTPException(status_code=422, detail="A collection name and search phrase are required.")
-    if request.category and request.category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+    if request.category and request.category not in {"Document", "Code", "Spreadsheet", "Image", "Archive", "Presentation"}:
         raise HTTPException(status_code=422, detail="Choose a valid file category.")
     if request.sort not in {"relevance", "recent", "name"}:
         raise HTTPException(status_code=422, detail="Choose a valid sort order.")
@@ -820,21 +1321,22 @@ def semantic_status() -> dict[str, object]:
 
 @app.post("/api/semantic/index", status_code=202, tags=["semantic search"])
 def start_semantic_index(background_tasks: BackgroundTasks) -> dict[str, str]:
-    with _jobs_lock:
-        if any(job.status in {"queued", "scanning", "cancelling"} for job in _jobs.values()):
-            raise HTTPException(status_code=409, detail="Wait for the active folder scan to finish before building meaning search.")
-    status = get_semantic_status()
-    if int(status["total_files"]) == 0:
-        raise HTTPException(status_code=422, detail="Add and scan a folder with searchable text before building semantic search.")
-    with _semantic_jobs_lock:
-        active = next((job for job in _semantic_jobs.values() if job["status"] in {"queued", "indexing"}), None)
-        if active:
-            return {"job_id": str(active["job_id"])}
-        job_id = uuid.uuid4().hex
-        _semantic_jobs[job_id] = {
-            "job_id": job_id, "status": "queued", "indexed_files": int(status["indexed_files"]),
-            "total_files": int(status["total_files"]), "passage_count": int(status["passage_count"]), "error": None,
-        }
+    with _indexing_start_lock:
+        with _jobs_lock:
+            if any(job.status not in _TERMINAL_STATES for job in _jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for the active folder scan to finish before building meaning search.")
+        status = get_semantic_status()
+        if int(status["total_files"]) == 0:
+            raise HTTPException(status_code=422, detail="Add and scan a folder with searchable text before building semantic search.")
+        with _semantic_jobs_lock:
+            active = next((job for job in _semantic_jobs.values() if job["status"] in {"queued", "indexing"}), None)
+            if active:
+                return {"job_id": str(active["job_id"])}
+            job_id = uuid.uuid4().hex
+            _semantic_jobs[job_id] = {
+                "job_id": job_id, "status": "queued", "indexed_files": int(status["indexed_files"]),
+                "total_files": int(status["total_files"]), "passage_count": int(status["passage_count"]), "error": None,
+            }
     background_tasks.add_task(_run_semantic_index, job_id)
     return {"job_id": job_id}
 
@@ -854,6 +1356,7 @@ def search_semantically(
     modified_after: str | None = None, modified_before: str | None = None,
     min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
     file_ids: list[int] | None = Query(default=None),
+    dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     if not q.strip() or len(q) > 300:
         raise HTTPException(status_code=422, detail="Enter a search up to 300 characters long.")
@@ -864,7 +1367,10 @@ def search_semantically(
         vector = embed_query(q)
         results = query_semantic_index(MODEL_NAME, vector, folder_id, category, modified_after=modified_after,
                                        modified_before=modified_before, min_size=min_size, max_size=max_size,
-                                       extension=extension, file_ids=file_ids)
+                                       extension=extension, file_ids=file_ids, dominant_color=dominant_color)
+        visual = _visual_query_results(q, folder_id, category, modified_after, modified_before, min_size, max_size, extension, file_ids, dominant_color)
+        if visual:
+            results = _merge_visual_results([], results, visual)
         if sort == "recent":
             results.sort(key=lambda item: str(item["modified_at"]), reverse=True)
         elif sort == "name":
@@ -882,6 +1388,7 @@ def search_hybrid(
     modified_after: str | None = None, modified_before: str | None = None,
     min_size: int | None = None, max_size: int | None = None, extension: str | None = None,
     file_ids: list[int] | None = Query(default=None),
+    dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     """Fuse local full-text and meaning results with weighted reciprocal rank fusion."""
     if not q.strip() or len(q) > 300:
@@ -893,10 +1400,11 @@ def search_hybrid(
     try:
         lexical = search_files(q, folder_id, category=category, sort="relevance", limit=100,
                                modified_after=modified_after, modified_before=modified_before,
-                               min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids)
+                               min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids, dominant_color=dominant_color)
         semantic = query_semantic_index(MODEL_NAME, embed_query(q), folder_id, category, limit=100,
                                         modified_after=modified_after, modified_before=modified_before,
-                                        min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids)
+                                        min_size=min_size, max_size=max_size, extension=extension, file_ids=file_ids, dominant_color=dominant_color)
+        visual = _visual_query_results(q, folder_id, category, modified_after, modified_before, min_size, max_size, extension, file_ids, dominant_color)
     except ValueError as error:
         raise HTTPException(status_code=400, detail="The hybrid search request could not be processed.") from error
 
@@ -906,8 +1414,9 @@ def search_hybrid(
     k = 60
     query_terms = [term.casefold() for term in re.findall(r"[\w]+", q) if term.upper() not in {"AND", "OR", "NOT"}]
     question_like = "?" in q or len(query_terms) > 4 or bool(re.match(r"\s*(how|what|when|where|why|who|which)\b", q, re.IGNORECASE))
-    keyword_weight, meaning_weight = (0.40, 0.60) if question_like else (0.64, 0.36)
-    weighted = (("keyword", lexical, keyword_weight), ("meaning", semantic, meaning_weight))
+    base_keyword_weight, base_meaning_weight = (0.40, 0.60) if question_like else (0.64, 0.36)
+    keyword_weight, meaning_weight, visual_weight = base_keyword_weight * 0.8, base_meaning_weight * 0.8, 0.2
+    weighted = (("keyword", lexical, keyword_weight), ("meaning", semantic, meaning_weight), ("visual", visual, visual_weight))
     merged: dict[int, dict[str, object]] = {}
     for source, rows, weight in weighted:
         for rank, row in enumerate(rows, 1):
@@ -917,7 +1426,8 @@ def search_hybrid(
                 item = {**row, "score": 0.0, "match_type": source}
                 merged[file_id] = item
             else:
-                item["match_type"] = "both"
+                previous_type = str(item.get("match_type", ""))
+                item["match_type"] = "visual+both" if source == "visual" or "visual" in previous_type else "both"
                 # Prefer lexical excerpts when both retrievers locate the file.
                 if source == "keyword":
                     item["snippet"] = row["snippet"]
@@ -930,7 +1440,7 @@ def search_hybrid(
             reasons = list(item.get("match_reasons", []))
             reasons.extend(row.get("match_reasons", []))
             item["match_reasons"] = list(dict.fromkeys(reasons))
-    max_score = max(keyword_weight * 1.45, meaning_weight) / (k + 1)
+    max_score = max(keyword_weight * 1.45, meaning_weight, visual_weight) / (k + 1)
     results = list(merged.values())
     for item in results:
         feedback = int(item.get("feedback_rating", 0))

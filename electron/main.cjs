@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard, session } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeImage, shell, clipboard, session, crashReporter } = require('electron')
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
@@ -6,11 +6,16 @@ const { randomBytes, randomUUID } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
 const { recallxDataDirectory } = require('./app-data.cjs')
 const { canOpenIndexedFile } = require('./file-policy.cjs')
+const { DEFAULT_QUICK_RECALL_SHORTCUT, isValidShortcut, registerQuickRecallShortcut } = require('./shortcut-policy.cjs')
 
 const requestedApiPort = Number(process.env.RECALLX_API_PORT)
-const apiPort = Number.isInteger(requestedApiPort) && requestedApiPort >= 1024 && requestedApiPort <= 65535 ? requestedApiPort : 8765
-const apiUrl = `http://127.0.0.1:${apiPort}`
+let apiPort = Number.isInteger(requestedApiPort) && requestedApiPort >= 1024 && requestedApiPort <= 65535 ? requestedApiPort : 8765
+let apiUrl = `http://127.0.0.1:${apiPort}`
 const dataDirectory = recallxDataDirectory()
+const logsDirectory = path.join(dataDirectory, 'logs')
+const crashDirectory = path.join(dataDirectory, 'crashes')
+const mainLogPath = path.join(logsDirectory, 'main.log')
+const apiLogPath = path.join(logsDirectory, 'api.log')
 const apiTokenPath = path.join(dataDirectory, 'local-api.token')
 const preferencesPath = path.join(dataDirectory, 'preferences.json')
 let apiToken = ''
@@ -19,8 +24,37 @@ let mainWindow = null
 let quickSearchWindow = null
 let tray = null
 let isQuitting = false
-let quickSearchShortcut = 'CommandOrControl+Shift+Space'
+let quickSearchShortcut = DEFAULT_QUICK_RECALL_SHORTCUT
 const selectedFolders = new Map()
+
+function appendDiagnostic(filePath, message) {
+  try {
+    fs.mkdirSync(logsDirectory, { recursive: true })
+    if (fs.existsSync(filePath) && fs.statSync(filePath).size > 2 * 1024 * 1024) {
+      const previousPath = `${filePath}.1`
+      try { fs.rmSync(previousPath, { force: true }) } catch {}
+      try { fs.renameSync(filePath, previousPath) } catch {}
+    }
+    fs.appendFileSync(filePath, `${new Date().toISOString()} ${message}\n`, { encoding: 'utf8', mode: 0o600 })
+  } catch {}
+}
+
+function logStartup(level, message) {
+  appendDiagnostic(mainLogPath, `[${level}] ${String(message).replace(/[\r\n]+/g, ' ').slice(0, 1200)}`)
+}
+
+if (app.isPackaged || process.argv.includes('--smoke-test')) {
+  try {
+    fs.mkdirSync(crashDirectory, { recursive: true })
+    app.setPath('crashDumps', crashDirectory)
+    crashReporter.start({ uploadToServer: false, productName: 'RecallX' })
+    logStartup('info', 'Local crash reporting enabled; uploads disabled.')
+  } catch (error) {
+    logStartup('warn', `Could not initialize local crash reporting: ${error instanceof Error ? error.message : 'unknown error'}`)
+  }
+}
+
+process.on('uncaughtExceptionMonitor', error => logStartup('fatal', `Uncaught main-process exception: ${error.stack || error.message}`))
 
 function apiHeaders(extra = {}) {
   if (!apiToken) {
@@ -31,6 +65,7 @@ function apiHeaders(extra = {}) {
 }
 
 function writeSmokeLog(message) {
+  logStartup('smoke', message)
   if (!process.argv.includes('--smoke-test') || !process.env.RECALLX_SMOKE_LOG) return
   try { fs.appendFileSync(process.env.RECALLX_SMOKE_LOG, `${message}\n`, 'utf8') } catch {}
 }
@@ -50,7 +85,7 @@ function readPreferences() {
       quickSearchShortcut: typeof value.quickSearchShortcut === 'string' ? value.quickSearchShortcut : 'CommandOrControl+Shift+Space',
       launchAtLogin: Boolean(value.launchAtLogin),
     }
-  } catch { return { quickSearchShortcut: 'CommandOrControl+Shift+Space', launchAtLogin: false } }
+  } catch { return { quickSearchShortcut: DEFAULT_QUICK_RECALL_SHORTCUT, launchAtLogin: false } }
 }
 
 function writePreferences(value) {
@@ -69,17 +104,25 @@ async function startBundledApi() {
   const executable = path.join(process.resourcesPath, 'recallx-api', executableName)
   if (!fs.existsSync(executable)) {
     removeApiToken(token)
+    logStartup('error', 'Bundled local API executable was not found in packaged resources.')
     throw new Error('The bundled RecallX local service is missing. Reinstall the app and try again.')
   }
+  appendDiagnostic(apiLogPath, `[${new Date().toISOString()}] Starting bundled API on 127.0.0.1:${apiPort}`)
   let processError = null
+  let lastReadinessFailure = 'no health response received'
   apiProcess = spawn(executable, [], {
     cwd: path.dirname(executable),
-    env: { ...process.env, RECALLX_API_TOKEN: token, RECALLX_DATA_DIR: dataDirectory },
-    stdio: 'ignore',
+    env: { ...process.env, RECALLX_API_PORT: String(apiPort), RECALLX_API_TOKEN: token, RECALLX_DATA_DIR: dataDirectory },
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   })
-  apiProcess.once('error', error => { processError = error })
-  apiProcess.once('exit', () => removeApiToken(token))
+  apiProcess.stdout.on('data', chunk => appendDiagnostic(apiLogPath, chunk.toString('utf8').trimEnd()))
+  apiProcess.stderr.on('data', chunk => appendDiagnostic(apiLogPath, chunk.toString('utf8').trimEnd()))
+  apiProcess.once('error', error => { processError = error; logStartup('error', `Bundled API process error: ${error.message}`) })
+  apiProcess.once('exit', (code, signal) => {
+    appendDiagnostic(apiLogPath, `[${new Date().toISOString()}] Bundled API exited code=${code} signal=${signal || 'none'}`)
+    removeApiToken(token)
+  })
 
   for (let attempt = 0; attempt < 80; attempt += 1) {
     if (processError) throw new Error(`RecallX could not start its local service: ${processError.message}`)
@@ -87,12 +130,16 @@ async function startBundledApi() {
     try {
       const response = await fetch(`${apiUrl}/api/health`, { headers: apiHeaders() })
       if (response.ok) return
-    } catch {}
+      lastReadinessFailure = `health endpoint returned HTTP ${response.status}`
+    } catch (error) {
+      lastReadinessFailure = error instanceof Error ? `${error.name}: ${error.message}` : 'connection attempt failed'
+    }
     await new Promise(resolve => setTimeout(resolve, 250))
   }
   apiProcess.kill()
   removeApiToken(token)
-  throw new Error('RecallX’s local service did not start in time. Restart the app and try again.')
+  logStartup('error', `Bundled API readiness timed out at 127.0.0.1:${apiPort}: ${lastReadinessFailure}`)
+  throw new Error(`RecallX’s local service did not start in time (${lastReadinessFailure}). Restart the app and try again.`)
 }
 
 function assertTrustedSender(event) {
@@ -119,10 +166,26 @@ function installContentSecurityPolicy() {
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: {
       ...details.responseHeaders,
-      'Content-Security-Policy': ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"],
+      'Content-Security-Policy': [`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${apiPort} http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`],
       'X-Content-Type-Options': ['nosniff'],
       'Referrer-Policy': ['no-referrer'],
     } })
+  })
+}
+
+function chooseLoopbackPort() {
+  return new Promise((resolve, reject) => {
+    const server = require('node:net').createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      if (!address || typeof address === 'string') {
+        server.close()
+        reject(new Error('Windows did not return an available loopback port for RecallX.'))
+        return
+      }
+      server.close(error => error ? reject(error) : resolve(address.port))
+    })
   })
 }
 
@@ -141,7 +204,7 @@ async function callLocalApi(route, init) {
 function appendSearchFilters(params, filters = {}) {
   if (!filters || typeof filters !== 'object') return
   if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
-  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive', 'Presentation'].includes(filters.category)) params.set('category', filters.category)
   if (['relevance', 'recent', 'name'].includes(filters.sort)) params.set('sort', filters.sort)
   if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) params.set('modified_after', filters.modifiedAfter)
   if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) params.set('modified_before', filters.modifiedBefore)
@@ -149,6 +212,7 @@ function appendSearchFilters(params, filters = {}) {
     if (Number.isSafeInteger(filters[key]) && filters[key] >= 0) params.set(key === 'minSizeBytes' ? 'min_size' : 'max_size', String(filters[key]))
   }
   if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) params.set('extension', filters.extension.replace(/^\./, ''))
+  if (['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'black', 'white', 'gray'].includes(filters.dominantColor)) params.set('dominant_color', filters.dominantColor)
   if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) {
     for (const fileId of filters.fileIds) if (Number.isInteger(fileId) && fileId > 0) params.append('file_ids', String(fileId))
   }
@@ -234,6 +298,67 @@ ipcMain.handle('recallx:privacy-clear-model', async event => {
   const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove the local meaning model?', message: 'Delete RecallX’s downloaded embedding model and its meaning-search index?', detail: 'The model can be downloaded again when you enable meaning search. Ollama models are managed separately in the Ollama app.' })
   if (answer.response !== 0) return false
   await callLocalApi('/api/privacy/models', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:visual-index-start', async event => {
+  assertTrustedSender(event)
+  const state = await callLocalApi('/api/privacy/models')
+  if (!state.visual_model.downloaded) {
+    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Download and index', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Enable local image search?', message: 'Download about 606 MB of CLIP image and text models?', detail: 'The models are MIT-licensed, downloaded only after this confirmation, and stored in RecallX app data. Images are processed on this computer; nothing is uploaded.' })
+    if (answer.response !== 0) return null
+  }
+  return callLocalApi('/api/visual/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: !state.visual_model.downloaded }) })
+})
+
+ipcMain.handle('recallx:visual-index-job', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid visual search job.')
+  return callLocalApi(`/api/visual/index/${jobId}`)
+})
+
+ipcMain.handle('recallx:visual-index-cancel', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid visual search job.')
+  return callLocalApi(`/api/visual/index/${jobId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:visual-model-remove', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove local models', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove local image search models?', message: 'Delete the CLIP model files and visual embeddings?', detail: 'This frees their local storage. Existing indexed files remain unchanged and image search can be enabled again later.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/visual-model', { method: 'DELETE' })
+  return true
+})
+
+ipcMain.handle('recallx:transcription-index-start', async event => {
+  assertTrustedSender(event)
+  const state = await callLocalApi('/api/privacy/models')
+  if (!state.transcription_model.runtime_available) throw new Error('Local transcription is not included in this RecallX build. Install the optional transcription component, then restart the app.')
+  if (!state.transcription_model.downloaded) {
+    const answer = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Download and transcribe', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Enable local audio transcription?', message: 'Download about 78 MB of multilingual Whisper weights?', detail: 'Audio and video stay on this computer. Model files are stored in RecallX app data and are never uploaded. Transcripts become searchable and can be removed from Privacy Center.' })
+    if (answer.response !== 0) return null
+  }
+  return callLocalApi('/api/transcription/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: !state.transcription_model.downloaded }) })
+})
+
+ipcMain.handle('recallx:transcription-index-job', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid transcription job.')
+  return callLocalApi(`/api/transcription/index/${jobId}`)
+})
+
+ipcMain.handle('recallx:transcription-index-cancel', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid transcription job.')
+  return callLocalApi(`/api/transcription/index/${jobId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:transcription-model-remove', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove transcription data', 'Cancel'], defaultId: 1, cancelId: 0, title: 'Remove local transcription?', message: 'Delete the model and all stored transcript text?', detail: 'This also removes transcript text from file search, restoring the text extracted before transcription.' })
+  if (answer.response !== 0) return false
+  await callLocalApi('/api/privacy/transcription-model', { method: 'DELETE' })
   return true
 })
 
@@ -324,15 +449,11 @@ ipcMain.handle('recallx:save-preferences', async (event, input) => {
   assertTrustedSender(event)
   const previous = readPreferences()
   const shortcut = typeof input?.quickSearchShortcut === 'string' ? input.quickSearchShortcut.trim() : previous.quickSearchShortcut
-  const shortcutPattern = /^(?:(?:CommandOrControl|Control|Alt|Shift|Super)\+){1,3}(?:[A-Z0-9]|Space|F(?:[1-9]|1[0-2]))$/i
-  if (!shortcutPattern.test(shortcut)) throw new Error('Use a shortcut with one to three modifiers, such as Control+Shift+Space.')
+  if (!isValidShortcut(shortcut)) throw new Error('Use a shortcut with one to three different modifiers, such as Control+Shift+Space.')
   const launchAtLogin = Boolean(input?.launchAtLogin)
-  globalShortcut.unregister(quickSearchShortcut)
-  if (!globalShortcut.register(shortcut, showQuickSearch)) {
-    globalShortcut.register(quickSearchShortcut, showQuickSearch)
-    throw new Error('That keyboard shortcut is already in use by another app.')
-  }
-  quickSearchShortcut = shortcut
+  const registration = registerQuickRecallShortcut(globalShortcut, shortcut, showQuickSearch, quickSearchShortcut)
+  if (!registration.registered) throw new Error('That keyboard shortcut is already in use by another app. Your current shortcut is still active.')
+  quickSearchShortcut = registration.shortcut
   app.setLoginItemSettings({ openAtLogin: launchAtLogin, openAsHidden: true })
   writePreferences({ quickSearchShortcut: shortcut, launchAtLogin })
   if (tray) { tray.destroy(); createTray() }
@@ -344,7 +465,7 @@ ipcMain.handle('recallx:get-timeline', async (event, filters = {}) => {
   const params = new URLSearchParams()
   if (['week', 'month', 'all'].includes(filters.period)) params.set('period', filters.period)
   if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) params.set('folder_id', filters.folderId)
-  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) params.set('category', filters.category)
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive', 'Presentation'].includes(filters.category)) params.set('category', filters.category)
   if (Number.isInteger(filters.offset) && filters.offset >= 0) params.set('offset', String(filters.offset))
   return callLocalApi(`/api/timeline?${params.toString()}`)
 })
@@ -378,7 +499,7 @@ ipcMain.handle('recallx:create-collection', async (event, collection) => {
   }
   body.filters = savedFilters
   if (typeof collection.folderId === 'string' && /^[\da-f]{32}$/i.test(collection.folderId)) body.folder_id = collection.folderId
-  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(collection.category)) body.category = collection.category
+  if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive', 'Presentation'].includes(collection.category)) body.category = collection.category
   return callLocalApi('/api/collections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 })
 
@@ -466,6 +587,12 @@ ipcMain.handle('recallx:copy-file-text', async (event, fileId) => {
   return true
 })
 
+ipcMain.handle('recallx:file-thumbnail', async (event, fileId) => {
+  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const thumbnail = await nativeImage.createThumbnailFromPath(filePath, { width: 360, height: 240 })
+  return thumbnail.isEmpty() ? null : thumbnail.toDataURL()
+})
+
 ipcMain.handle('recallx:file-annotation', async (event, fileId, annotation) => {
   assertTrustedSender(event)
   if (!Number.isInteger(fileId) || fileId < 1 || !annotation || typeof annotation !== 'object') throw new Error('Invalid file annotation.')
@@ -477,8 +604,17 @@ ipcMain.handle('recallx:move-to-trash', async (event, fileId) => {
   const { path: filePath } = await indexedFileLocation(event, fileId)
   const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: path.basename(filePath) })
   if (answer.response !== 0) return false
+  const sizeBytes = fs.statSync(filePath).size
   await shell.trashItem(filePath)
   await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
+  return { name: path.basename(filePath), original_path: filePath, size_bytes: sizeBytes, trashed_at: new Date().toISOString() }
+})
+
+ipcMain.handle('recallx:open-recycle-bin', async event => {
+  assertTrustedSender(event)
+  if (process.platform !== 'win32') return false
+  const child = spawn('explorer.exe', ['shell:RecycleBinFolder'], { detached: true, stdio: 'ignore', windowsHide: true })
+  child.unref()
   return true
 })
 
@@ -510,7 +646,7 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
   if (Array.isArray(history)) body.history = history.filter(turn => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8).map(turn => ({ role: turn.role, content: turn.content.slice(0, 2000) }))
   if (filters && typeof filters === 'object') {
     if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
-    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive'].includes(filters.category)) body.category = filters.category
+    if (['Document', 'Code', 'Spreadsheet', 'Image', 'Archive', 'Presentation'].includes(filters.category)) body.category = filters.category
     if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedAfter || '')) body.modified_after = filters.modifiedAfter
     if (/^\d{4}-\d{2}-\d{2}$/.test(filters.modifiedBefore || '')) body.modified_before = filters.modifiedBefore
     if (Number.isSafeInteger(filters.minSizeBytes) && filters.minSizeBytes >= 0) body.min_size = filters.minSizeBytes
@@ -667,6 +803,13 @@ function createWindow({ show = true } = {}) {
     },
   })
   mainWindow = window
+  window.webContents.on('did-finish-load', () => logStartup('info', `Renderer loaded (${app.isPackaged ? 'packaged' : 'development'}).`))
+  window.webContents.on('did-fail-load', (_event, code, description, _validatedUrl, isMainFrame) => {
+    logStartup('error', `Renderer load failed: code=${code}; mainFrame=${Boolean(isMainFrame)}; ${description}`)
+  })
+  window.webContents.on('render-process-gone', (_event, details) => {
+    logStartup('fatal', `Renderer process ended: reason=${details.reason}; exitCode=${details.exitCode}`)
+  })
   window.on('close', event => {
     if (!isQuitting) {
       event.preventDefault()
@@ -683,11 +826,13 @@ function createWindow({ show = true } = {}) {
     event.preventDefault()
   })
 
-  if (process.argv.includes('--dev-server')) {
-    window.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173')
-  } else {
-    window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
-  }
+  const navigation = process.argv.includes('--dev-server')
+    ? window.loadURL(process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173')
+    : window.loadFile(path.join(__dirname, '..', 'dist', 'index.html'))
+  void navigation.catch(error => {
+    logStartup('error', `Renderer navigation rejected: ${error instanceof Error ? error.message : 'unknown error'}`)
+    if (process.argv.includes('--smoke-test')) app.exit(1)
+  })
   return window
 }
 
@@ -767,6 +912,11 @@ function createTray() {
 
 app.whenReady().then(async () => {
   try {
+    if (app.isPackaged && !Number.isInteger(requestedApiPort)) {
+      apiPort = await chooseLoopbackPort()
+      apiUrl = `http://127.0.0.1:${apiPort}`
+    }
+    logStartup('info', `Application startup began; packaged=${app.isPackaged}; platform=${process.platform}; arch=${process.arch}; apiPort=${apiPort}`)
     installContentSecurityPolicy()
     const preferences = readPreferences()
     quickSearchShortcut = preferences.quickSearchShortcut
@@ -790,10 +940,10 @@ app.whenReady().then(async () => {
     }
     createWindow()
     createTray()
-    if (!globalShortcut.register(quickSearchShortcut, showQuickSearch)) {
-      quickSearchShortcut = 'CommandOrControl+Shift+Space'
-      globalShortcut.register(quickSearchShortcut, showQuickSearch)
-    }
+    const registration = registerQuickRecallShortcut(globalShortcut, quickSearchShortcut, showQuickSearch, null, true)
+    quickSearchShortcut = registration.shortcut
+    if (!registration.registered) console.warn('RecallX Quick Recall shortcut could not be registered; use the system tray menu to open it.')
+    if (registration.fallback) writePreferences({ ...preferences, quickSearchShortcut })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'The local service could not start.'
     if (process.argv.includes('--smoke-test')) {

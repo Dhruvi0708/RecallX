@@ -16,18 +16,23 @@ runSmokeTest().catch(error => { console.error(error); process.exitCode = 1 })
 
 async function runSmokeTest() {
   if (!executable || !fs.existsSync(executable)) throw new Error(`Packaged RecallX app was not found under ${release}.`)
-  const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'recallx-smoke-'))
+  const artifactRoot = path.resolve(process.env.RECALLX_SMOKE_ARTIFACTS_ROOT || os.tmpdir())
+  fs.mkdirSync(artifactRoot, { recursive: true })
+  const temporaryDirectory = fs.mkdtempSync(path.join(artifactRoot, 'recallx-smoke-'))
   const smokeLog = path.join(temporaryDirectory, 'smoke.log')
   const port = await choosePort()
   const args = process.platform === 'linux' ? ['-a', executable, '--smoke-test', '--enable-logging=stderr'] : ['--smoke-test', '--enable-logging=stderr']
   const command = process.platform === 'linux' ? 'xvfb-run' : executable
   const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 180000, env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true', RECALLX_DATA_DIR: temporaryDirectory, RECALLX_API_PORT: String(port), RECALLX_SMOKE_LOG: smokeLog } })
   const log = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, 'utf8') : ''
+  const failed = Boolean(result.error) || result.status !== 0 || !log.includes('API OK') || !log.includes('UI OK')
   const resolvedTemporary = fs.realpathSync(temporaryDirectory)
-  if (path.dirname(resolvedTemporary) !== fs.realpathSync(os.tmpdir()) || !path.basename(resolvedTemporary).startsWith('recallx-smoke-')) throw new Error('Refusing to remove an unexpected smoke-test directory.')
+  if (path.dirname(resolvedTemporary) !== fs.realpathSync(artifactRoot) || !path.basename(resolvedTemporary).startsWith('recallx-smoke-')) throw new Error('Refusing to remove an unexpected smoke-test directory.')
+  if (failed) {
+    process.stderr.write(`Smoke-test artifacts retained at: ${temporaryDirectory}\n`)
+    throw new Error(`Packaged startup check failed (${result.error?.message || result.status}; signal=${result.signal || 'none'}).\n${log || 'No main-process smoke log was created; Electron exited before loading electron/main.cjs.'}\n${result.stdout || ''}\n${result.stderr || ''}`)
+  }
   fs.rmSync(temporaryDirectory, { recursive: true, force: true })
-  if (result.error) throw result.error
-  if (result.status !== 0 || !log.includes('API OK') || !log.includes('UI OK')) throw new Error(`Packaged startup check failed (${result.status}).\n${log}\n${result.stdout || ''}\n${result.stderr || ''}`)
   process.stdout.write(`${log}Packaged startup passed.\n`)
 }
 

@@ -8,7 +8,10 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import uuid
+import copy
+from collections import OrderedDict
 from difflib import SequenceMatcher
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +21,15 @@ from typing import Iterator
 _MIGRATION_LOCK = threading.Lock()
 _READY_PATHS: set[str] = set()
 _WORD = re.compile(r"[\w]+", re.UNICODE)
+_SEARCH_CACHE: OrderedDict[tuple[object, ...], tuple[float, list[dict[str, object]]]] = OrderedDict()
+_SEARCH_CACHE_LOCK = threading.RLock()
+_SEARCH_CACHE_TTL = 3.0
+
+
+def invalidate_search_cache() -> None:
+    """Drop cached results after any committed change to indexed file data."""
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE.clear()
 
 
 def database_path() -> Path:
@@ -285,6 +297,57 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 );
                 INSERT INTO schema_migrations(version, applied_at) VALUES (16, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 17:
+            connection.executescript("""
+                ALTER TABLE files ADD COLUMN dominant_color TEXT;
+                ALTER TABLE scan_staging ADD COLUMN dominant_color TEXT;
+                CREATE INDEX files_dominant_color ON files(dominant_color) WHERE dominant_color IS NOT NULL;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (17, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 18:
+            connection.executescript("""
+                CREATE TABLE visual_embeddings (
+                    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    model_name TEXT NOT NULL,
+                    source_hash TEXT NOT NULL,
+                    dimensions INTEGER NOT NULL,
+                    embedding BLOB NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX visual_embeddings_model ON visual_embeddings(model_name, file_id);
+                CREATE TABLE media_transcripts (
+                    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    source_hash TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    language TEXT,
+                    duration_seconds REAL NOT NULL DEFAULT 0,
+                    transcript_text TEXT NOT NULL,
+                    segments_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TRIGGER files_model_artifacts_invalidated AFTER UPDATE OF content_hash ON files
+                WHEN old.content_hash IS NOT new.content_hash BEGIN
+                    DELETE FROM visual_embeddings WHERE file_id=new.id;
+                    DELETE FROM media_transcripts WHERE file_id=new.id;
+                END;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (18, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 19:
+            connection.executescript("""
+                CREATE TABLE local_model_preferences (
+                    id INTEGER PRIMARY KEY CHECK (id=1),
+                    visual_search_enabled INTEGER NOT NULL DEFAULT 0,
+                    transcription_enabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO local_model_preferences(id, updated_at) VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+                INSERT INTO schema_migrations(version, applied_at) VALUES (19, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 20:
+            connection.executescript("""
+                ALTER TABLE media_transcripts ADD COLUMN base_text TEXT NOT NULL DEFAULT '';
+                INSERT INTO schema_migrations(version, applied_at) VALUES (20, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -346,18 +409,35 @@ def stage_files(scan_id: str, folder_id: str, files: list[dict[str, object]]) ->
             str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]), str(item.get("text_content", "")),
             json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")),
             item.get("image_hash"),
+            item.get("dominant_color"),
             json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
             item.get("content_hash"),
         )
-        for item in files
+        for item in files if not item.get("_reuse_existing")
     ]
     with _connect() as connection:
-        connection.executemany(
+        if rows:
+            connection.executemany(
             "INSERT OR REPLACE INTO scan_staging "
-            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, page_texts_json, content_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            rows,
-        )
+            "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                rows,
+            )
+        for item in files:
+            if not item.get("_reuse_existing"):
+                continue
+            connection.execute(
+                "INSERT OR REPLACE INTO scan_staging "
+                "(scan_id, folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash) "
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, text_content, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash "
+                "FROM files WHERE folder_id=? AND relative_path=? AND size_bytes=? AND modified_at=? AND extension=? AND category=? AND content_hash=?",
+                (
+                    scan_id, folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
+                    str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]),
+                    folder_id, str(item["relative_path"]), int(item["size_bytes"]), str(item["modified_at"]),
+                    str(item["extension"]), str(item["category"]), str(item["content_hash"]),
+                ),
+            )
 
 
 def _prune_extraction_cache(connection: sqlite3.Connection) -> None:
@@ -368,11 +448,29 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
     now = _utc_now()
     with _connect() as connection:
         connection.execute("BEGIN IMMEDIATE")
-        connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
+        preserved: list[int] = []
+        preserve_paths = [
+            (str(item.get("path", "")).replace("\\", "/").strip("/"), bool(item.get("directory")))
+            for item in result.get("preserve_paths", []) if isinstance(item, dict)
+        ]
+        if preserve_paths:
+            for row in connection.execute("SELECT id, relative_path FROM files WHERE folder_id=?", (folder_id,)).fetchall():
+                relative = str(row["relative_path"]).replace("\\", "/").strip("/")
+                if any(relative == path or (directory and (path in {"", "."} or relative.startswith(path + "/"))) for path, directory in preserve_paths):
+                    preserved.append(int(row["id"]))
+        if preserved:
+            placeholders = ",".join("?" for _ in preserved)
+            connection.execute(f"DELETE FROM files WHERE folder_id=? AND id NOT IN ({placeholders})", (folder_id, *preserved))
+        else:
+            connection.execute("DELETE FROM files WHERE folder_id=?", (folder_id,))
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json, content_hash) "
-            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash, page_texts_json, content_hash "
-            "FROM scan_staging WHERE scan_id=?",
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash) "
+            "SELECT folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, ?, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash "
+            "FROM scan_staging WHERE scan_id=? AND 1 "
+            "ON CONFLICT(folder_id, relative_path) DO UPDATE SET name=excluded.name, extension=excluded.extension, category=excluded.category, "
+            "size_bytes=excluded.size_bytes, modified_at=excluded.modified_at, text_content=excluded.text_content, indexed_at=excluded.indexed_at, "
+            "ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, dominant_color=excluded.dominant_color, "
+            "page_texts_json=excluded.page_texts_json, content_hash=excluded.content_hash",
             (now, scan_id),
         )
         connection.execute(
@@ -395,6 +493,7 @@ def finish_scan(scan_id: str, folder_id: str, result: dict[str, object]) -> None
             (now,),
         )
         _prune_extraction_cache(connection)
+    invalidate_search_cache()
 
 
 def end_scan(scan_id: str, status: str, result: dict[str, object] | None = None, error: str | None = None) -> None:
@@ -460,8 +559,14 @@ def list_watched_folders() -> list[dict[str, str]]:
 
 def indexed_file_metadata(folder_id: str) -> dict[str, dict[str, object]]:
     with _connect() as connection:
-        rows = connection.execute("SELECT relative_path, size_bytes, modified_at FROM files WHERE folder_id=?", (folder_id,)).fetchall()
-    return {str(row["relative_path"]): {"size_bytes": int(row["size_bytes"]), "modified_at": str(row["modified_at"])} for row in rows}
+        rows = connection.execute("SELECT relative_path, size_bytes, modified_at, extension, category, content_hash FROM files WHERE folder_id=?", (folder_id,)).fetchall()
+    return {
+        str(row["relative_path"]): {
+            "size_bytes": int(row["size_bytes"]), "modified_at": str(row["modified_at"]),
+            "extension": str(row["extension"]), "category": str(row["category"]), "content_hash": row["content_hash"],
+        }
+        for row in rows
+    }
 
 
 def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
@@ -473,16 +578,16 @@ def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
             (folder_id, str(item["relative_path"])),
         )
         connection.execute(
-            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, page_texts_json, content_hash) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "INSERT INTO files(folder_id, relative_path, name, extension, category, size_bytes, modified_at, text_content, indexed_at, ocr_lines_json, image_hash, dominant_color, page_texts_json, content_hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(folder_id, relative_path) DO UPDATE SET name=excluded.name, extension=excluded.extension, "
             "category=excluded.category, size_bytes=excluded.size_bytes, modified_at=excluded.modified_at, "
-            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, page_texts_json=excluded.page_texts_json, content_hash=excluded.content_hash",
+            "text_content=excluded.text_content, indexed_at=excluded.indexed_at, ocr_lines_json=excluded.ocr_lines_json, image_hash=excluded.image_hash, dominant_color=excluded.dominant_color, page_texts_json=excluded.page_texts_json, content_hash=excluded.content_hash",
             (
                 folder_id, str(item["relative_path"]), str(item["name"]), str(item["extension"]),
                 str(item["category"]), int(item["size_bytes"]), str(item["modified_at"]),
                 str(item.get("text_content", "")), now,
-                json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"),
+                json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"), item.get("dominant_color"),
                 json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
                 item.get("content_hash"),
             ),
@@ -491,6 +596,7 @@ def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
             "UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1",
             (now,),
         )
+    invalidate_search_cache()
 
 
 def remove_watched_path(folder_id: str, relative_path: str, recursive: bool = False) -> None:
@@ -509,6 +615,7 @@ def remove_watched_path(folder_id: str, relative_path: str, recursive: bool = Fa
             "UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1",
             (now,),
         )
+    invalidate_search_cache()
 
 
 def enqueue_indexing_event(folder_id: str, relative_path: str, event_type: str, is_directory: bool) -> None:
@@ -723,7 +830,7 @@ def _match_reasons(query: str, name: str, path: str, text: str, fuzzy: bool = Fa
     return reasons or ["Matched your search"]
 
 
-def search_files(
+def _search_files_uncached(
     query: str,
     folder_id: str | None = None,
     limit: int = 100,
@@ -735,10 +842,11 @@ def search_files(
     max_size: int | None = None,
     extension: str | None = None,
     file_ids: list[int] | None = None,
+    dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     expression = _fts_expression(query)
     metadata_only = not expression
-    if metadata_only and not any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None)):
+    if metadata_only and not any((folder_id, category, modified_after, modified_before, min_size is not None, max_size is not None, extension, file_ids is not None, dominant_color)):
         return []
     params: list[object] = [] if metadata_only else [expression]
     folder_clause = ""
@@ -746,10 +854,20 @@ def search_files(
         folder_clause = "AND f.folder_id=?"
         params.append(folder_id)
     if category:
-        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive", "Presentation"}:
             raise ValueError("Unsupported file category")
-        folder_clause += " AND f.category=?"
-        params.append(category)
+        if category == "Presentation":
+            folder_clause += " AND lower(f.extension) IN ('ppt', 'pptx')"
+        else:
+            folder_clause += " AND f.category=?"
+            params.append(category)
+    if dominant_color:
+        allowed_colors = {"red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "black", "white", "gray"}
+        normalized_color = dominant_color.casefold()
+        if normalized_color not in allowed_colors:
+            raise ValueError("Unsupported remembered color")
+        folder_clause += " AND f.dominant_color=?"
+        params.append(normalized_color)
     folder_clause = _add_metadata_filters(folder_clause, params, modified_after, modified_before, min_size, max_size, extension, file_ids)
     order_clause = {
         "relevance": "rank, f.modified_at DESC",
@@ -806,6 +924,7 @@ def search_files(
             "match_reasons": ["Matched your filters"] if metadata_only else _match_reasons(query, str(row["name"]), str(row["relative_path"]), str(row["text_content"]), fuzzy=fuzzy),
             "source_references": _source_references(
                 query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
+                "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Page",
             ),
         }
         for row in rows
@@ -815,7 +934,42 @@ def search_files(
     return results
 
 
-def _source_references(query: str, text: str, page_texts: list[str]) -> list[str]:
+def search_files(
+    query: str,
+    folder_id: str | None = None,
+    limit: int = 100,
+    category: str | None = None,
+    sort: str = "relevance",
+    modified_after: str | None = None,
+    modified_before: str | None = None,
+    min_size: int | None = None,
+    max_size: int | None = None,
+    extension: str | None = None,
+    file_ids: list[int] | None = None,
+    dominant_color: str | None = None,
+) -> list[dict[str, object]]:
+    """Search with a tiny process-local cache for repeated UI filter changes."""
+    key = (str(database_path()), query, folder_id, limit, category, sort, modified_after, modified_before, min_size, max_size,
+           extension.casefold() if extension else None, tuple(sorted(file_ids or ())), dominant_color)
+    now = time.monotonic()
+    with _SEARCH_CACHE_LOCK:
+        entry = _SEARCH_CACHE.get(key)
+        if entry and now - entry[0] < _SEARCH_CACHE_TTL:
+            _SEARCH_CACHE.move_to_end(key)
+            return copy.deepcopy(entry[1])
+        if entry:
+            _SEARCH_CACHE.pop(key, None)
+    results = _search_files_uncached(query, folder_id, limit, category, sort, modified_after, modified_before,
+                                     min_size, max_size, extension, file_ids, dominant_color)
+    with _SEARCH_CACHE_LOCK:
+        _SEARCH_CACHE[key] = (now, copy.deepcopy(results))
+        _SEARCH_CACHE.move_to_end(key)
+        while len(_SEARCH_CACHE) > 128:
+            _SEARCH_CACHE.popitem(last=False)
+    return results
+
+
+def _source_references(query: str, text: str, page_texts: list[str], section_label: str = "Page") -> list[str]:
     terms = [term.casefold() for term in _WORD.findall(query) if term.upper() not in {"AND", "OR", "NOT"}]
     if not terms:
         return []
@@ -828,7 +982,9 @@ def _source_references(query: str, text: str, page_texts: list[str]) -> list[str
                 score = sum(1 for term in terms if term in paragraph_terms)
                 if score:
                     suffix = f" · paragraph {paragraph_number}" if len(paragraphs) > 1 else ""
-                    matches.append((score, f"Page {page_number}{suffix}"))
+                    frame_stamp = re.match(r"\[Frame at ([0-9:]+)\]", page_text) if section_label == "Frame" else None
+                    location = f"Frame at {frame_stamp.group(1)}" if frame_stamp else f"{section_label} {page_number}"
+                    matches.append((score, f"{location}{suffix}"))
     else:
         paragraphs = [part.strip() for part in re.split(r"\n\s*\n", text) if part.strip()]
         for paragraph_number, paragraph in enumerate(paragraphs, 1):
@@ -900,6 +1056,7 @@ def set_search_feedback(query: str, file_id: int, rating: int) -> None:
             "ON CONFLICT(query, file_id) DO UPDATE SET rating=excluded.rating, updated_at=excluded.updated_at",
             (cleaned, file_id, rating, _utc_now()),
         )
+    invalidate_search_cache()
 
 
 def get_search_feedback(query: str, file_id: int) -> int:
@@ -925,10 +1082,13 @@ def timeline_files(period: str = "all", folder_id: str | None = None, category: 
         conditions.append("f.folder_id=?")
         params.append(folder_id)
     if category:
-        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive", "Presentation"}:
             raise ValueError("Unsupported file category")
-        conditions.append("f.category=?")
-        params.append(category)
+        if category == "Presentation":
+            conditions.append("lower(f.extension) IN ('ppt', 'pptx')")
+        else:
+            conditions.append("f.category=?")
+            params.append(category)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     params.extend((max(1, min(limit, 100)), max(0, offset)))
     with _connect() as connection:
@@ -1209,6 +1369,11 @@ def create_smart_collection(name: str, query: str, folder_id: str | None, catego
     extension = (filters or {}).get("extension")
     if isinstance(extension, str) and re.fullmatch(r"[A-Za-z0-9]{1,12}", extension.lstrip(".")):
         saved_filters["extension"] = extension.lstrip(".").upper()
+    dominant_color = (filters or {}).get("dominantColor")
+    if isinstance(dominant_color, str):
+        if dominant_color.casefold() not in {"red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "black", "white", "gray"}:
+            raise ValueError("Unsupported remembered color")
+        saved_filters["dominantColor"] = dominant_color.casefold()
     with _connect() as connection:
         connection.execute(
             "INSERT INTO smart_collections(id, name, query, folder_id, category, sort, created_at, filters_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1280,6 +1445,8 @@ def remove_indexed_file(file_id: int) -> bool:
         if cursor.rowcount:
             connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
             _prune_extraction_cache(connection)
+    if cursor.rowcount:
+        invalidate_search_cache()
     return cursor.rowcount > 0
 
 
@@ -1327,6 +1494,8 @@ def delete_indexed_folder(folder_id: str) -> bool:
         if cursor.rowcount:
             connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready','needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
             _prune_extraction_cache(connection)
+    if cursor.rowcount:
+        invalidate_search_cache()
     return cursor.rowcount > 0
 
 
@@ -1340,6 +1509,7 @@ def reset_local_index() -> None:
         connection.execute("DELETE FROM extraction_cache")
         connection.execute("DELETE FROM activity_events")
         connection.execute("UPDATE semantic_state SET status='disabled', indexed_files=0, total_files=0, passage_count=0, error=NULL, updated_at=? WHERE id=1", (_utc_now(),))
+    invalidate_search_cache()
 
 
 def clear_activity_history() -> None:
@@ -1384,6 +1554,7 @@ def restore_database(source_path: Path) -> None:
         source.close()
     with _MIGRATION_LOCK:
         _READY_PATHS.discard(str(database_path()))
+    invalidate_search_cache()
 
 
 def get_indexed_file_text(file_id: int, limit: int = 200_000) -> str | None:
@@ -1436,6 +1607,212 @@ def clear_semantic_index() -> None:
     with _connect() as connection:
         connection.execute("DELETE FROM semantic_chunks")
         connection.execute("UPDATE semantic_state SET status='disabled', indexed_files=0, total_files=0, passage_count=0, error=NULL, updated_at=? WHERE id=1", (_utc_now(),))
+
+
+def get_local_model_preferences() -> dict[str, bool]:
+    with _connect() as connection:
+        row = connection.execute("SELECT visual_search_enabled, transcription_enabled FROM local_model_preferences WHERE id=1").fetchone()
+    return {"visual_search_enabled": bool(row[0]), "transcription_enabled": bool(row[1])}
+
+
+def set_local_model_preference(name: str, enabled: bool) -> None:
+    columns = {"visual_search_enabled", "transcription_enabled"}
+    if name not in columns:
+        raise ValueError("Unsupported local model preference")
+    with _connect() as connection:
+        connection.execute(f"UPDATE local_model_preferences SET {name}=?, updated_at=? WHERE id=1", (int(enabled), _utc_now()))
+
+
+def clear_visual_embeddings() -> None:
+    with _connect() as connection:
+        connection.execute("DELETE FROM visual_embeddings")
+    set_local_model_preference("visual_search_enabled", False)
+
+
+def clear_media_transcripts() -> None:
+    with _connect() as connection:
+        connection.execute(
+            "UPDATE files SET text_content=(SELECT base_text FROM media_transcripts WHERE file_id=files.id) "
+            "WHERE id IN (SELECT file_id FROM media_transcripts)"
+        )
+        connection.execute("DELETE FROM media_transcripts")
+    invalidate_search_cache()
+    set_local_model_preference("transcription_enabled", False)
+
+
+def visual_files_to_index(model_name: str, after_file_id: int = 0, limit: int = 16) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, folders.path AS folder_path, f.relative_path, f.content_hash "
+            "FROM files f JOIN folders ON folders.id=f.folder_id "
+            "LEFT JOIN visual_embeddings v ON v.file_id=f.id AND v.model_name=? "
+            "WHERE f.category='Image' AND f.content_hash IS NOT NULL AND f.id>? "
+            "AND (v.file_id IS NULL OR v.source_hash<>f.content_hash) ORDER BY f.id LIMIT ?",
+            (model_name, after_file_id, max(1, min(limit, 64))),
+        ).fetchall()
+    return [{
+        "file_id": int(row["id"]), "path": str(Path(row["folder_path"]) / str(row["relative_path"])),
+        "source_hash": str(row["content_hash"]),
+    } for row in rows]
+
+
+def visual_index_totals(model_name: str) -> dict[str, int]:
+    with _connect() as connection:
+        total = int(connection.execute("SELECT COUNT(*) FROM files WHERE category='Image' AND content_hash IS NOT NULL").fetchone()[0])
+        indexed = int(connection.execute(
+            "SELECT COUNT(*) FROM visual_embeddings v JOIN files f ON f.id=v.file_id "
+            "WHERE v.model_name=? AND v.source_hash=f.content_hash", (model_name,),
+        ).fetchone()[0])
+    return {"indexed_files": indexed, "total_files": total, "pending_files": max(0, total - indexed)}
+
+
+def transcription_files_to_index(model_name: str, after_file_id: int = 0, limit: int = 8) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id, folders.path AS folder_path, f.relative_path, f.content_hash "
+            "FROM files f JOIN folders ON folders.id=f.folder_id "
+            "LEFT JOIN media_transcripts t ON t.file_id=f.id "
+            "WHERE f.extension IN ('MP3','WAV','M4A','OGG','FLAC','MP4','WEBM','MOV','MKV','AVI') "
+            "AND f.content_hash IS NOT NULL AND f.id>? "
+            "AND (t.file_id IS NULL OR t.source_hash<>f.content_hash OR t.model_name<>?) "
+            "ORDER BY f.id LIMIT ?",
+            (after_file_id, model_name, max(1, min(limit, 16))),
+        ).fetchall()
+    return [{
+        "file_id": int(row["id"]), "path": str(Path(row["folder_path"]) / str(row["relative_path"])),
+        "source_hash": str(row["content_hash"]),
+    } for row in rows]
+
+
+def transcription_index_totals(model_name: str) -> dict[str, int]:
+    with _connect() as connection:
+        total = int(connection.execute(
+            "SELECT COUNT(*) FROM files WHERE extension IN ('MP3','WAV','M4A','OGG','FLAC','MP4','WEBM','MOV','MKV','AVI') AND content_hash IS NOT NULL"
+        ).fetchone()[0])
+        indexed = int(connection.execute(
+            "SELECT COUNT(*) FROM media_transcripts t JOIN files f ON f.id=t.file_id "
+            "WHERE t.model_name=? AND t.source_hash=f.content_hash", (model_name,),
+        ).fetchone()[0])
+    return {"indexed_files": indexed, "total_files": total, "pending_files": max(0, total - indexed)}
+
+
+def media_transcript(file_id: int) -> dict[str, object] | None:
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT t.source_hash, f.content_hash, t.model_name, t.language, t.duration_seconds, "
+            "t.transcript_text, t.segments_json FROM media_transcripts t JOIN files f ON f.id=t.file_id WHERE t.file_id=?",
+            (file_id,),
+        ).fetchone()
+    if row is None or row["source_hash"] != row["content_hash"]:
+        return None
+    return {
+        "model_name": row["model_name"], "language": row["language"], "duration_seconds": row["duration_seconds"],
+        "text": row["transcript_text"], "segments": json.loads(row["segments_json"] or "[]"),
+    }
+
+
+def save_visual_embedding(file_id: int, model_name: str, source_hash: str, vector: object) -> None:
+    import numpy as np
+
+    values = np.asarray(vector, dtype="<f4").reshape(-1)
+    if values.size != 512 or not np.isfinite(values).all():
+        raise ValueError("The visual encoder returned an invalid embedding.")
+    with _connect() as connection:
+        current = connection.execute("SELECT content_hash, category FROM files WHERE id=?", (file_id,)).fetchone()
+        if current is None or current["category"] != "Image" or current["content_hash"] != source_hash:
+            return
+        connection.execute(
+            "INSERT INTO visual_embeddings(file_id, model_name, source_hash, dimensions, embedding, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(file_id) DO UPDATE SET model_name=excluded.model_name, "
+            "source_hash=excluded.source_hash, dimensions=excluded.dimensions, embedding=excluded.embedding, updated_at=excluded.updated_at",
+            (file_id, model_name, source_hash, int(values.size), values.tobytes(), _utc_now()),
+        )
+
+
+def visual_embedding_search(
+    model_name: str, query_vector: object, folder_id: str | None = None, limit: int = 100,
+    dominant_color: str | None = None, modified_after: str | None = None,
+    modified_before: str | None = None, min_size: int | None = None,
+    max_size: int | None = None, extension: str | None = None,
+    file_ids: list[int] | None = None,
+) -> list[dict[str, object]]:
+    import numpy as np
+
+    query = np.asarray(query_vector, dtype=np.float32).reshape(-1)
+    if query.size != 512 or not np.isfinite(query).all():
+        raise ValueError("The visual query encoder returned an invalid embedding.")
+    conditions = ["v.model_name=?", "v.source_hash=f.content_hash", "f.category='Image'"]
+    params: list[object] = [model_name]
+    if folder_id:
+        conditions.append("f.folder_id=?")
+        params.append(folder_id)
+    if dominant_color:
+        if dominant_color not in {"red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "black", "white", "gray"}:
+            raise ValueError("Unsupported remembered color")
+        conditions.append("f.dominant_color=?")
+        params.append(dominant_color)
+    metadata_clause = _add_metadata_filters("", params, modified_after, modified_before, min_size, max_size, extension, file_ids)
+    if metadata_clause:
+        conditions.extend(metadata_clause.removeprefix(" AND ").split(" AND "))
+    best: list[dict[str, object]] = []
+    query_norm = float(np.linalg.norm(query)) or 1.0
+    with _connect() as connection:
+        cursor = connection.execute(
+            "SELECT f.id, f.folder_id, folders.name AS folder_name, f.name, f.relative_path, f.extension, "
+            "f.category, f.size_bytes, f.modified_at, f.ocr_lines_json, f.text_content, f.dominant_color, "
+            "v.dimensions, v.embedding FROM visual_embeddings v JOIN files f ON f.id=v.file_id "
+            "JOIN folders ON folders.id=f.folder_id WHERE " + " AND ".join(conditions), params,
+        )
+        while rows := cursor.fetchmany(512):
+            candidates = []
+            vectors = []
+            for row in rows:
+                vector = np.frombuffer(row["embedding"], dtype="<f4")
+                if len(vector) == int(row["dimensions"]) == query.size:
+                    candidates.append(row)
+                    vectors.append(vector)
+            if not vectors:
+                continue
+            matrix = np.stack(vectors)
+            norms = np.linalg.norm(matrix, axis=1)
+            scores = matrix @ query / (np.maximum(norms, 1e-12) * query_norm)
+            for row, score in zip(candidates, scores):
+                best.append({
+                    "file_id": int(row["id"]), "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+                    "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+                    "category": row["category"], "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+                    "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": str(row["text_content"] or "")[:320],
+                    "score": round(float(score), 5), "match_type": "visual",
+                    "match_reasons": ["Similar image content", *(["OCR text also matches"] if str(row["text_content"]).strip() else [])],
+                    "dominant_color": row["dominant_color"], "source_references": [],
+                })
+    return sorted(best, key=lambda item: float(item["score"]), reverse=True)[:max(1, min(limit, 100))]
+
+
+def save_media_transcript(
+    file_id: int, source_hash: str, model_name: str, language: str | None,
+    duration_seconds: float, transcript_text: str, segments: list[dict[str, object]],
+) -> bool:
+    with _connect() as connection:
+        row = connection.execute("SELECT content_hash, text_content, category FROM files WHERE id=?", (file_id,)).fetchone()
+        if row is None or row["content_hash"] != source_hash or row["category"] != "Document":
+            return False
+        transcript = connection.execute("SELECT base_text FROM media_transcripts WHERE file_id=?", (file_id,)).fetchone()
+        base_text = str(transcript["base_text"]) if transcript is not None else str(row["text_content"])
+        connection.execute(
+            "INSERT INTO media_transcripts(file_id, source_hash, model_name, language, duration_seconds, transcript_text, segments_json, updated_at, base_text) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(file_id) DO UPDATE SET source_hash=excluded.source_hash, "
+            "model_name=excluded.model_name, language=excluded.language, duration_seconds=excluded.duration_seconds, "
+            "transcript_text=excluded.transcript_text, segments_json=excluded.segments_json, updated_at=excluded.updated_at, base_text=excluded.base_text",
+            (file_id, source_hash, model_name, language, max(0.0, float(duration_seconds)), transcript_text,
+             json.dumps(segments, ensure_ascii=False, separators=(",", ":")), _utc_now(), base_text),
+        )
+        connection.execute(
+            "UPDATE files SET text_content=? WHERE id=?",
+            (f"{base_text.rstrip()}\n\n[Audio transcript]\n{transcript_text}".strip(), file_id),
+        )
+    invalidate_search_cache()
+    return True
 
 
 def get_semantic_status() -> dict[str, object]:
@@ -1507,6 +1884,7 @@ def semantic_search(
     max_size: int | None = None,
     extension: str | None = None,
     file_ids: list[int] | None = None,
+    dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     import numpy as np
 
@@ -1516,10 +1894,20 @@ def semantic_search(
         conditions.append("f.folder_id=?")
         params.append(folder_id)
     if category:
-        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive"}:
+        if category not in {"Document", "Code", "Spreadsheet", "Image", "Archive", "Presentation"}:
             raise ValueError("Unsupported file category")
-        conditions.append("f.category=?")
-        params.append(category)
+        if category == "Presentation":
+            conditions.append("lower(f.extension) IN ('ppt', 'pptx')")
+        else:
+            conditions.append("f.category=?")
+            params.append(category)
+    if dominant_color:
+        allowed_colors = {"red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "black", "white", "gray"}
+        normalized_color = dominant_color.casefold()
+        if normalized_color not in allowed_colors:
+            raise ValueError("Unsupported remembered color")
+        conditions.append("f.dominant_color=?")
+        params.append(normalized_color)
     metadata_params: list[object] = []
     metadata_clause = _add_metadata_filters("", metadata_params, modified_after, modified_before, min_size, max_size, extension, file_ids)
     if metadata_clause:
@@ -1561,6 +1949,7 @@ def semantic_search(
                         "ocr_lines": json.loads(row["ocr_lines_json"]), "snippet": row["passage"], "score": round(score, 5),
                         "source_references": _source_references(
                             str(row["passage"]), str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
+                            "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Page",
                         ),
                         "match_reasons": _match_reasons("", str(row["name"]), str(row["relative_path"]), str(row["passage"]), meaning=True),
                     }

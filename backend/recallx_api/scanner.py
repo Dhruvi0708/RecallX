@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Callable
 
 from recallx_api.text_extraction import extract_content_details
-from recallx_api.visual_search import perceptual_hash
+from recallx_api.visual_search import dominant_color, perceptual_hash
 from recallx_api.storage import get_cached_extraction, save_cached_extraction
 
 SUPPORTED_TYPES = {
@@ -27,8 +27,9 @@ SUPPORTED_TYPES = {
     ".log": "Code", ".yaml": "Code", ".yml": "Code", ".toml": "Code", ".ini": "Code",
     ".sql": "Code", ".sh": "Code", ".bat": "Code", ".ps1": "Code", ".ipynb": "Code",
     ".zip": "Archive",
+    ".eml": "Document", ".mbox": "Document",
     ".mp3": "Document", ".wav": "Document", ".m4a": "Document", ".ogg": "Document", ".flac": "Document",
-    ".mp4": "Document", ".webm": "Document", ".mov": "Document", ".mkv": "Document",
+    ".mp4": "Document", ".webm": "Document", ".mov": "Document", ".mkv": "Document", ".avi": "Document",
 }
 
 SKIPPED_DIRECTORIES = {".git", "node_modules", ".venv", "__pycache__", "dist", "build"}
@@ -103,6 +104,7 @@ def scan_folder(
     progress: Callable[[int], None],
     cancelled: threading.Event,
     on_file_batch: Callable[[list[dict[str, object]]], None] | None = None,
+    existing_files: dict[str, dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """Walk a selected folder, extracting supported text without following links."""
     root = resolve_folder(folder_path)
@@ -111,19 +113,23 @@ def scan_folder(
     file_types: dict[str, int] = {}
     previews: list[dict[str, object]] = []
     batch: list[dict[str, object]] = []
+    preserve_paths: list[dict[str, object]] = []
     last_progress = 0
 
     while folders and not cancelled.is_set():
         current = folders.pop()
         try:
-            entries = list(os.scandir(current))
+            entries = os.scandir(current)
         except OSError:
             errors_count += 1
+            relative = current.relative_to(root).as_posix()
+            preserve_paths.append({"path": relative, "directory": True})
             continue
 
         for entry in entries:
             if cancelled.is_set():
                 break
+            relative_path = Path(entry.path).relative_to(root).as_posix()
             try:
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(entry.path)):
@@ -152,6 +158,31 @@ def scan_folder(
                         "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
                         "content_hash": _content_hash(Path(entry.path), details.st_size),
                     }
+
+                    def changed_during_read() -> bool:
+                        # DirEntry.stat may return the cached pre-read stat, so
+                        # explicitly query the path again after extraction/hash.
+                        current = os.stat(entry.path, follow_symlinks=False)
+                        return (details.st_size, details.st_mtime_ns) != (current.st_size, current.st_mtime_ns)
+
+                    old = (existing_files or {}).get(relative_path.replace("\\", "/").casefold())
+                    if old and metadata["content_hash"] and metadata["content_hash"] == old.get("content_hash") and all(
+                        metadata[key] == old.get(key) for key in ("size_bytes", "modified_at", "extension", "category")
+                    ):
+                        if changed_during_read():
+                            errors_count += 1
+                            preserve_paths.append({"path": metadata["relative_path"], "directory": False})
+                            continue
+                        metadata["_reuse_existing"] = True
+                        batch.append(metadata)
+                        previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts", "content_hash", "_reuse_existing"}})
+                        if len(previews) > PREVIEW_LIMIT:
+                            previews.pop(0)
+                        if len(batch) >= 100:
+                            if on_file_batch:
+                                on_file_batch(batch)
+                            batch = []
+                        continue
                     try:
                         cacheable = extension in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} and metadata["content_hash"]
                         cached = get_cached_extraction(str(metadata["content_hash"]), extension) if cacheable else None
@@ -161,6 +192,10 @@ def scan_folder(
                             text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
                             if cacheable:
                                 save_cached_extraction(str(metadata["content_hash"]), extension, (text_content, ocr_lines, page_texts))
+                        if changed_during_read():
+                            errors_count += 1
+                            preserve_paths.append({"path": metadata["relative_path"], "directory": False})
+                            continue
                         extraction_error = False
                     except Exception:
                         text_content, ocr_lines, page_texts, extraction_error = "", [], [], True
@@ -170,12 +205,19 @@ def scan_folder(
                     if category == "Image":
                         try:
                             metadata["image_hash"] = perceptual_hash(Path(entry.path))
+                            metadata["dominant_color"] = dominant_color(Path(entry.path))
                         except Exception:
                             metadata["image_hash"] = None
+                            metadata["dominant_color"] = None
                     if extraction_error:
                         errors_count += 1
+                        preserve_paths.append({"path": metadata["relative_path"], "directory": False})
+                        previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts", "content_hash"}})
+                        if len(previews) > PREVIEW_LIMIT:
+                            previews.pop(0)
+                        continue
                     batch.append(metadata)
-                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts", "content_hash"}})
+                    previews.append({key: value for key, value in metadata.items() if key not in {"text_content", "ocr_lines", "image_hash", "page_texts", "content_hash", "_reuse_existing"}})
                     if len(previews) > PREVIEW_LIMIT:
                         previews.pop(0)
                     if len(batch) >= 100:
@@ -184,6 +226,8 @@ def scan_folder(
                         batch = []
             except (OSError, ValueError):
                 errors_count += 1
+                if Path(relative_path).suffix.casefold() in SUPPORTED_TYPES:
+                    preserve_paths.append({"path": relative_path, "directory": False})
 
             if files_seen - last_progress >= 100:
                 progress(files_seen)
@@ -201,6 +245,7 @@ def scan_folder(
         "errors_count": errors_count,
         "file_types": file_types,
         "files": previews,
+        "preserve_paths": preserve_paths,
     }
 
 
@@ -209,35 +254,36 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
     try:
         resolved_root = root.resolve(strict=True)
         resolved_path = path.resolve(strict=True)
-        if not resolved_path.is_relative_to(resolved_root) or not resolved_path.is_file():
-            return None
-        if is_excluded(resolved_root, resolved_path):
-            return None
-        if any(part.casefold() in SKIPPED_DIRECTORIES for part in resolved_path.relative_to(resolved_root).parts[:-1]):
-            return None
-        extension = resolved_path.suffix.casefold()
-        category = SUPPORTED_TYPES.get(extension)
-        if category is None:
-            return None
-        details = resolved_path.stat()
-        try:
-            text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
-        except Exception:
-            text_content, ocr_lines, page_texts = "", [], []
-        item: dict[str, object] = {
-            "name": resolved_path.name,
-            "relative_path": str(resolved_path.relative_to(resolved_root)),
-            "extension": extension.lstrip(".").upper(),
-            "category": category,
-            "size_bytes": details.st_size,
-            "modified_at": datetime.fromtimestamp(details.st_mtime, timezone.utc).isoformat(),
-            "content_hash": _content_hash(resolved_path, details.st_size),
-            "text_content": text_content,
-            "ocr_lines": ocr_lines,
-            "page_texts": page_texts,
-        }
-        if category == "Image":
-            item["image_hash"] = perceptual_hash(resolved_path)
-        return item
-    except (OSError, RuntimeError, ValueError):
+    except FileNotFoundError:
         return None
+    if not resolved_path.is_relative_to(resolved_root) or not resolved_path.is_file():
+        return None
+    if is_excluded(resolved_root, resolved_path):
+        return None
+    if any(part.casefold() in SKIPPED_DIRECTORIES for part in resolved_path.relative_to(resolved_root).parts[:-1]):
+        return None
+    extension = resolved_path.suffix.casefold()
+    category = SUPPORTED_TYPES.get(extension)
+    if category is None:
+        return None
+    before = resolved_path.stat()
+    text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
+    after = resolved_path.stat()
+    if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+        raise OSError("File changed while it was being indexed; the watcher will retry.")
+    item: dict[str, object] = {
+        "name": resolved_path.name,
+        "relative_path": str(resolved_path.relative_to(resolved_root)),
+        "extension": extension.lstrip(".").upper(),
+        "category": category,
+        "size_bytes": after.st_size,
+        "modified_at": datetime.fromtimestamp(after.st_mtime, timezone.utc).isoformat(),
+        "content_hash": _content_hash(resolved_path, after.st_size),
+        "text_content": text_content,
+        "ocr_lines": ocr_lines,
+        "page_texts": page_texts,
+    }
+    if category == "Image":
+        item["image_hash"] = perceptual_hash(resolved_path)
+        item["dominant_color"] = dominant_color(resolved_path)
+    return item

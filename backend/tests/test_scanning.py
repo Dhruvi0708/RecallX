@@ -1,7 +1,11 @@
+from pathlib import Path
+
 from fastapi import BackgroundTasks
+from fastapi import HTTPException
 from PIL import Image
 from types import SimpleNamespace
 import numpy as np
+import pytest
 
 from recallx_api.main import StartScanRequest, get_scan, start_scan
 from recallx_api.scanner import scan_folder
@@ -124,3 +128,139 @@ def test_scan_indexes_image_ocr_and_persists_regions(tmp_path, monkeypatch) -> N
     assert results[0]["ocr_lines"][0]["confidence"] == 0.96
     assert results[0]["ocr_lines"][0]["box"] == [0.1, 0.2, 0.5, 0.3]
     assert created["folder_id"]
+
+
+def test_rescan_keeps_previously_indexed_files_in_inaccessible_subfolders(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    from recallx_api.storage import begin_scan, finish_scan, search_files, stage_files
+
+    library = tmp_path / "library"
+    private = library / "restricted"
+    private.mkdir(parents=True)
+    (private / "known.md").write_text("existing protected knowledge", encoding="utf-8")
+    folder_id, _ = begin_scan("f" * 32, library)
+    original = {
+        "relative_path": "restricted/known.md", "name": "known.md", "extension": "MD", "category": "Code",
+        "size_bytes": 28, "modified_at": "2026-01-01T00:00:00+00:00", "text_content": "existing protected knowledge",
+    }
+    stage_files("f" * 32, folder_id, [original])
+    finish_scan("f" * 32, folder_id, {
+        "files_seen": 1, "supported_count": 1, "unsupported_count": 0, "total_bytes": 28,
+        "errors_count": 0, "file_types": {"Code": 1},
+    })
+    (library / "new.md").write_text("new accessible knowledge", encoding="utf-8")
+
+    real_scandir = scanner.os.scandir
+
+    def blocked_scandir(path):
+        if Path(path) == private:
+            raise PermissionError("synthetic inaccessible subdirectory")
+        return real_scandir(path)
+
+    monkeypatch.setattr(scanner.os, "scandir", blocked_scandir)
+    second_id = "g" * 32
+    begin_scan(second_id, library)
+    result = scanner.scan_folder(str(library), lambda _: None, threading.Event(), lambda batch: stage_files(second_id, folder_id, batch))
+    finish_scan(second_id, folder_id, result)
+
+    assert result["errors_count"] == 1
+    assert {item["name"] for item in search_files("knowledge")} == {"known.md", "new.md"}
+
+
+def test_repeated_full_scan_does_not_duplicate_index_rows(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    (tmp_path / "one.md").write_text("same file content", encoding="utf-8")
+    for _ in range(2):
+        tasks = BackgroundTasks()
+        created = start_scan(StartScanRequest(folder_path=str(tmp_path)), tasks)
+        task = tasks.tasks[0]
+        task.func(*task.args, **task.kwargs)
+
+    from recallx_api.storage import privacy_report
+
+    assert privacy_report()["file_count"] == 1
+
+
+def test_unchanged_rescan_reuses_extraction_from_committed_row(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    document = tmp_path / "stable.md"
+    document.write_text("previously extracted stable content", encoding="utf-8")
+    tasks = BackgroundTasks()
+    first = start_scan(StartScanRequest(folder_path=str(tmp_path)), tasks)
+    tasks.tasks[0].func(*tasks.tasks[0].args, **tasks.tasks[0].kwargs)
+
+    def fail_if_reextracted(_path):
+        raise AssertionError("unchanged file should reuse its committed extraction")
+
+    monkeypatch.setattr(scanner, "extract_content_details", fail_if_reextracted)
+    task_collection = BackgroundTasks()
+    second = start_scan(StartScanRequest(folder_path=str(tmp_path)), task_collection)
+    task_collection.tasks[0].func(*task_collection.tasks[0].args, **task_collection.tasks[0].kwargs)
+
+    from recallx_api.storage import search_files
+
+    assert first["folder_id"] == second["folder_id"]
+    assert search_files("previously extracted stable")[0]["name"] == "stable.md"
+
+
+def test_file_changed_mid_scan_keeps_previous_committed_content(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    from recallx_api.storage import begin_scan, finish_scan, search_files, stage_files
+
+    document = tmp_path / "changing.md"
+    document.write_text("disk baseline text", encoding="utf-8")
+    first_id = "j" * 32
+    folder_id, _ = begin_scan(first_id, tmp_path)
+    stage_files(first_id, folder_id, [{
+        "relative_path": "changing.md", "name": "changing.md", "extension": "MD", "category": "Code",
+        "size_bytes": 18, "modified_at": "2026-01-01T00:00:00+00:00", "text_content": "last committed text",
+    }])
+    finish_scan(first_id, folder_id, {
+        "files_seen": 1, "supported_count": 1, "unsupported_count": 0, "total_bytes": 18,
+        "errors_count": 0, "file_types": {"Code": 1},
+    })
+
+    def mutate_during_extract(path):
+        path.write_text("new data arriving during this scan", encoding="utf-8")
+        return "transient extraction", [], []
+
+    monkeypatch.setattr(scanner, "extract_content_details", mutate_during_extract)
+    next_id = "k" * 32
+    begin_scan(next_id, tmp_path)
+    result = scanner.scan_folder(str(tmp_path), lambda _: None, threading.Event(), lambda batch: stage_files(next_id, folder_id, batch))
+    finish_scan(next_id, folder_id, result)
+
+    assert result["errors_count"] == 1
+    assert search_files("last committed text")[0]["name"] == "changing.md"
+    assert search_files("transient extraction") == []
+
+
+def test_api_rejects_concurrent_scans_that_could_overwrite_each_other(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    (tmp_path / "one.txt").write_text("one stable scan", encoding="utf-8")
+    first_tasks = BackgroundTasks()
+    started = start_scan(StartScanRequest(folder_path=str(tmp_path)), first_tasks)
+
+    with pytest.raises(HTTPException) as error:
+        start_scan(StartScanRequest(folder_path=str(tmp_path)), BackgroundTasks())
+    assert error.value.status_code == 409
+
+    task = first_tasks.tasks[0]
+    task.func(*task.args, **task.kwargs)
+    assert get_scan(started["scan_id"])["status"] == "complete"
+
+
+def test_scan_extraction_failure_reaches_terminal_error_state(tmp_path, monkeypatch) -> None:
+    from recallx_api import main as api
+
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    monkeypatch.setattr(api, "scan_folder", lambda *_args, **_kwargs: (_ for _ in ()).throw(PermissionError("private path")))
+    tasks = BackgroundTasks()
+    started = start_scan(StartScanRequest(folder_path=str(tmp_path)), tasks)
+
+    task = tasks.tasks[0]
+    task.func(*task.args, **task.kwargs)
+    result = get_scan(started["scan_id"])
+
+    assert result["status"] == "error"
+    assert "private path" not in str(result)

@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
+import { searchQuickRecall } from './quick-recall-search.mjs'
+import { findNaturalSearchCategory } from './natural-search-category.mjs'
 import {
   AlertCircle, ArrowRight, ArrowDown, ArrowUp, BrainCircuit, Bookmark, CalendarDays, Check, ChevronRight, Clock3, Copy, CornerDownLeft, Grid2X2, List,
   Download, Eye, FileArchive, FileCode2, FileImage, FileSpreadsheet, FileText, Folder, FolderCheck, FolderOpen, HardDrive,
@@ -7,6 +9,19 @@ import {
 } from 'lucide-react'
 
 type Page = 'home' | 'folders' | 'search' | 'timeline' | 'collections' | 'discover' | 'privacy'
+
+function SampleLibrary({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState('')
+  const samples = [
+    { name: 'Project Aurora — meeting notes.md', type: 'Code', date: 'Yesterday', text: 'We agreed to prototype the dark dashboard, keep onboarding simple, and review the search flow on Friday.' },
+    { name: 'Travel budget Q3.csv', type: 'Spreadsheet', date: 'Last week', text: 'Flights 640 USD, hotel 920 USD, conference 350 USD, meals 210 USD. Keep the receipt for the train.' },
+    { name: 'Research — visual memory.pdf', type: 'Document', date: '2 weeks ago', text: 'The preferred screenshot used a deep blue background with a narrow violet accent and large readable labels.' },
+    { name: 'Dashboard reference.png', type: 'Image', date: 'Last month', text: 'OCR found: RecallX, Search your memories, Keep everything on this device.' },
+  ]
+  const words = query.toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const results = samples.filter(sample => !words.length || words.some(word => `${sample.name} ${sample.text}`.toLocaleLowerCase().includes(word)))
+  return <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}><section className="sample-library-dialog" role="dialog" aria-modal="true" aria-labelledby="sample-library-title"><header className="preview-header"><div><p className="section-kicker">INTERACTIVE DEMO · SAMPLE CONTENT</p><h2 id="sample-library-title">Try a sample library</h2><p>This guided sandbox uses fictional files. It does not add anything to your real library.</p></div><button onClick={onClose} aria-label="Close sample library"><X size={19} /></button></header><label className="sample-library-search"><Search size={17} /><input value={query} onChange={event => setQuery(event.target.value)} placeholder="Try “Friday”, “blue background”, or “budget”…" autoFocus /></label><div className="sample-library-results">{results.map(sample => <article key={sample.name}><FileTypeIcon category={sample.type} /><div><strong>{sample.name}</strong><small>{sample.type} · {sample.date} · sample</small><p>{sample.text}</p></div></article>)}{!results.length && <div className="search-empty"><Search size={18} /><strong>No sample matches</strong><span>Try one of the highlighted clues from the sample files.</span></div>}</div><footer className="sample-library-footer"><span>Example searches</span>{['Friday', 'blue background', 'receipt', 'dashboard'].map(term => <button key={term} className="collection-open" onClick={() => setQuery(term)}>{term}</button>)}</footer></section></div>
+}
 type FolderItem = RecallXFolder & { scan?: RecallXScan; watching?: boolean }
 
 const fileGroups = [
@@ -28,10 +43,16 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(value))
 }
 
-function parseNaturalSearch(input: string): { query: string; filters: RecallXSearchFilters; intent: string[] } {
+function parseNaturalSearch(input: string): { query: string; filters: RecallXSearchFilters; intent: string[]; memoryQuery: boolean } {
   let query = input
   const filters: RecallXSearchFilters = {}
   const intent: string[] = []
+  const memoryLead = query.match(/^\s*(?:i remember|i think i saw|i saw something like|something about|i can'?t remember the exact words,? but|i can'?t recall exactly,? but|the thing about)\b\s*/i)
+  const memoryQuery = Boolean(memoryLead)
+  if (memoryLead) {
+    query = query.replace(memoryLead[0], '')
+    intent.push('Searching from an approximate memory')
+  }
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   const addDays = (value: Date, days: number) => { const next = new Date(value); next.setDate(next.getDate() + days); return next }
@@ -92,18 +113,31 @@ function parseNaturalSearch(input: string): { query: string; filters: RecallXSea
     }
   }
 
-  const category = query.match(/\b(image|images|screenshot|screenshots|code|spreadsheets?|documents?|archives?)\s+files?\b/i)
+  const category = findNaturalSearchCategory(query)
   if (category) {
-    const kind = category[1].toLowerCase()
-    filters.category = /image|screenshot/.test(kind) ? 'Image' : kind === 'code' ? 'Code' : /spreadsheet/.test(kind) ? 'Spreadsheet' : /archive/.test(kind) ? 'Archive' : 'Document'
-    intent.push(`Type: ${filters.category}`); query = query.replace(category[0], ' ')
+    filters.category = category.category
+    intent.push(`Type: ${filters.category}`); query = query.replace(category.phrase, ' ')
+  }
+  const color = query.match(/\b(red|orange|yellow|green|teal|blue|purple|pink|black|white|gray|grey)\s+(?:colou?red\s+)?(?:screenshots?|images?|pictures?|photos?)\b|\b(?:screenshots?|images?|pictures?|photos?)\s+(?:in|with|that are)\s+(red|orange|yellow|green|teal|blue|purple|pink|black|white|gray|grey)\b/i)
+  if (color) {
+    const rememberedColor = (color[1] || color[2]).toLocaleLowerCase().replace('grey', 'gray') as NonNullable<RecallXSearchFilters['dominantColor']>
+    filters.dominantColor = rememberedColor
+    filters.category = 'Image'
+    intent.push(`Image color: ${rememberedColor}`)
+    query = query.replace(color[0], ' ')
+  }
+  const imageClue = query.match(/\b(screenshot|screenshots|image|images|picture|pictures|photo|photos)\b/i)
+  if (imageClue && !filters.category) {
+    filters.category = 'Image'
+    intent.push('Looking in images and screenshots')
+    query = query.replace(imageClue[0], ' ')
   }
   const extension = query.match(/\bextension\s*:\s*\.?([a-z0-9]{1,12})\b|\.([a-z0-9]{2,8})\b|\b(pdf|docx|pptx|xlsx|csv|md|txt|py|ts|tsx|js)\s+files?\b/i)
   if (extension) {
     filters.extension = (extension[1] || extension[2] || extension[3]).toUpperCase()
     intent.push(`Extension: .${filters.extension.toLowerCase()}`); query = query.replace(extension[0], ' ')
   }
-  return { query: query.replace(/\s+/g, ' ').trim(), filters, intent }
+  return { query: query.replace(/\s+/g, ' ').trim(), filters, intent, memoryQuery }
 }
 
 function Brand() {
@@ -164,7 +198,7 @@ function OnboardingFlow({ onChooseFolder, scan, shortcut }: { onChooseFolder: ()
   </section></div>
 }
 
-function PrivacyCenter({ report, models, plugins, ollamaPull, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onRuntimeSettings, onDiagnostics, onInstallPlugin, onRemovePlugin, onRunPluginAction, onPullOllama, onRemoveOllama, onClearModel }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; plugins: RecallXPlugin[]; ollamaPull: RecallXOllamaPull | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onRuntimeSettings: (offlineMode: boolean, processingMode: 'balanced' | 'quiet') => void; onDiagnostics: () => void; onInstallPlugin: () => void; onRemovePlugin: (plugin: RecallXPlugin) => void; onRunPluginAction: (plugin: RecallXPlugin, action: RecallXPlugin['actions'][number]) => void; onPullOllama: () => void; onRemoveOllama: (modelName: string) => void; onClearModel: () => void }) {
+function PrivacyCenter({ report, models, plugins, ollamaPull, visualJob, transcriptionJob, loading, error, onRefresh, onMore, onForgetFile, onRemoveFolder, onClearHistory, onReset, onBackup, onRestore, onActivitySettings, onRuntimeSettings, onDiagnostics, onInstallPlugin, onRemovePlugin, onRunPluginAction, onPullOllama, onRemoveOllama, onClearModel, onStartVisual, onCancelVisual, onRemoveVisual, onStartTranscription, onCancelTranscription, onRemoveTranscription }: { report: RecallXPrivacyReport | null; models: RecallXPrivacyModels | null; plugins: RecallXPlugin[]; ollamaPull: RecallXOllamaPull | null; visualJob: RecallXModelJob | null; transcriptionJob: RecallXModelJob | null; loading: boolean; error: string; onRefresh: () => void; onMore: () => void; onForgetFile: (id: number, name: string) => void; onRemoveFolder: (id: string, name: string) => void; onClearHistory: () => void; onReset: () => void; onBackup: () => void; onRestore: () => void; onActivitySettings: (enabled: boolean, retentionDays: number) => void; onRuntimeSettings: (offlineMode: boolean, processingMode: 'balanced' | 'quiet') => void; onDiagnostics: () => void; onInstallPlugin: () => void; onRemovePlugin: (plugin: RecallXPlugin) => void; onRunPluginAction: (plugin: RecallXPlugin, action: RecallXPlugin['actions'][number]) => void; onPullOllama: () => void; onRemoveOllama: (modelName: string) => void; onClearModel: () => void; onStartVisual: () => void; onCancelVisual: () => void; onRemoveVisual: () => void; onStartTranscription: () => void; onCancelTranscription: () => void; onRemoveTranscription: () => void }) {
   return <><section className="intro-block"><div><p className="page-eyebrow">YOUR DATA, YOUR CONTROL</p><h1>Privacy center</h1><p className="intro-copy">See what RecallX keeps on this computer and remove indexed data whenever you want.</p></div><button className="collection-open" onClick={onRefresh}>Refresh report</button></section>
     {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span></div>}
     {loading && !report ? <div className="search-empty"><span className="progress-track"><span className="progress-fill" /></span><strong>Reading your local index…</strong></div> : report && <>
@@ -178,6 +212,8 @@ function PrivacyCenter({ report, models, plugins, ollamaPull, loading, error, on
       <section className="privacy-section"><header><div><p className="section-kicker">SUPPORT</p><h2>Privacy-safe diagnostics</h2><p>Export app health counts and version details for troubleshooting. The file excludes folder paths, filenames, queries, notes, and indexed content.</p></div></header><button className="collection-open" onClick={onDiagnostics}>Export diagnostics JSON</button></section>
       <section className="privacy-section"><header><div><p className="section-kicker">DEVELOPER ECOSYSTEM</p><h2>Local search plugins</h2><p>Install declarative plugin manifests with search shortcuts. Plugins cannot run code, access files directly, or use the network.</p></div><button className="collection-open" onClick={onInstallPlugin}>Install a plugin</button></header>{plugins.length ? <div className="privacy-plugin-list">{plugins.map(plugin => <article key={plugin.id}><div><strong>{plugin.name} <small>v{plugin.version}</small></strong><code>{plugin.id}</code><p>{plugin.description}</p><small>Permission: read-only local search · {plugin.actions.length} actions</small><div className="privacy-plugin-actions">{plugin.actions.map(action => <button className="collection-open" key={action.id} onClick={() => onRunPluginAction(plugin, action)}>{action.label}</button>)}</div></div><button className="collection-delete" title={`Remove ${plugin.name}`} aria-label={`Remove ${plugin.name}`} onClick={() => onRemovePlugin(plugin)}><Trash2 size={16} /></button></article>)}</div> : <p className="section-description">No plugins installed. Choose a trusted JSON manifest to add local search actions.</p>}</section>
       <section className="privacy-section"><header><div><p className="section-kicker">LOCAL AI MODEL</p><h2>Meaning-search model</h2><p>The embedding model stays in this local cache. Removing it also clears the saved vector index; RecallX downloads it again if you rebuild meaning search.</p></div></header><div className="privacy-model-row"><div><strong>{models?.downloaded ? `${models.model_name} · ${formatBytes(models.cache_bytes)}` : `${models?.model_name || 'BAAI/bge-small-en-v1.5'} · not downloaded`}</strong><small>{models?.cache_path || 'Model cache information is unavailable.'} · {models?.semantic_status || 'checking'}</small></div><button className="danger-button" onClick={onClearModel} disabled={!models?.downloaded || models.semantic_status === 'indexing'}>Remove local model</button></div><p className="privacy-model-note">Ollama answer models can be managed in the next section.</p></section>
+      <section className="privacy-section"><header><div><p className="section-kicker">OPTIONAL LOCAL AI</p><h2>Search images by meaning</h2><p>CLIP connects your text searches to image contents. Models download only after confirmation and stay on this computer.</p></div></header><div className="privacy-model-row"><div><strong>{models?.visual_model.downloaded ? `${formatBytes(models.visual_model.cache_bytes)} stored · ${models.visual_model.indexed_files}/${models.visual_model.total_files} images indexed` : `About ${formatBytes(models?.visual_model.approx_download_bytes || 606000000)} download · ${models?.visual_model.cache_path || 'local app data'}`}</strong><small>{models?.visual_model.image_model || 'CLIP ViT-B/32'} · MIT license · no image uploads</small></div><button className={models?.visual_model.downloaded ? 'danger-button' : 'collection-open'} onClick={models?.visual_model.downloaded ? onRemoveVisual : onStartVisual} disabled={['queued','downloading','indexing','cancelling'].includes(visualJob?.status || '')}>{models?.visual_model.downloaded ? 'Remove models' : 'Enable image search'}</button></div>{visualJob && <div className="ollama-download-status" role="status"><div><strong>{visualJob.status === 'failed' ? 'Image indexing failed' : visualJob.status === 'complete' ? 'Image search ready' : visualJob.phase}</strong><span>{visualJob.error || `${visualJob.indexed_files.toLocaleString()} of ${visualJob.total_files.toLocaleString()} images · ${visualJob.failed_files} skipped · ${formatBytes(visualJob.downloaded_bytes)} downloaded`}</span></div><div className="progress-track"><span className="progress-fill" style={{ width: `${visualJob.total_files ? Math.min(100, visualJob.indexed_files / visualJob.total_files * 100) : 0}%` }} /></div>{['queued','downloading','indexing','cancelling'].includes(visualJob.status) && <button className="quiet-button" onClick={onCancelVisual}>Cancel</button>}</div>}</section>
+      <section className="privacy-section"><header><div><p className="section-kicker">OPTIONAL LOCAL AI</p><h2>Transcribe audio and video</h2><p>Build searchable transcripts with multilingual Whisper on your CPU. Transcripts are appended to local search text and removed with this model.</p></div></header><div className="privacy-model-row"><div><strong>{models?.transcription_model.downloaded ? `${formatBytes(models.transcription_model.cache_bytes)} stored · ${models.transcription_model.indexed_files}/${models.transcription_model.total_files} media files transcribed` : `About ${formatBytes(models?.transcription_model.approx_download_bytes || 78200000)} model download · local app data`}</strong><small>{models?.transcription_model.model_name || 'faster-whisper tiny'} · MIT license · {models?.transcription_model.runtime_available ? 'CPU runtime installed' : 'Optional runtime missing from this build'}</small></div><button className={models?.transcription_model.downloaded ? 'danger-button' : 'collection-open'} onClick={models?.transcription_model.downloaded ? onRemoveTranscription : onStartTranscription} disabled={!models?.transcription_model.runtime_available || ['queued','downloading','indexing','cancelling'].includes(transcriptionJob?.status || '')}>{models?.transcription_model.downloaded ? 'Remove transcripts' : 'Enable transcription'}</button></div>{transcriptionJob && <div className="ollama-download-status" role="status"><div><strong>{transcriptionJob.status === 'failed' ? 'Transcription failed' : transcriptionJob.status === 'complete' ? 'Transcripts ready' : transcriptionJob.phase}</strong><span>{transcriptionJob.error || `${transcriptionJob.indexed_files.toLocaleString()} of ${transcriptionJob.total_files.toLocaleString()} media files · ${transcriptionJob.failed_files} skipped · ${formatBytes(transcriptionJob.downloaded_bytes)} downloaded`}</span></div><div className="progress-track"><span className="progress-fill" style={{ width: `${transcriptionJob.total_files ? Math.min(100, transcriptionJob.indexed_files / transcriptionJob.total_files * 100) : 0}%` }} /></div>{['queued','downloading','indexing','cancelling'].includes(transcriptionJob.status) && <button className="quiet-button" onClick={onCancelTranscription}>Cancel</button>}</div>}</section>
       <section className="privacy-section"><header><div><p className="section-kicker">LOCAL ANSWER MODEL</p><h2>Ollama model manager</h2><p>Manage Ollama models on this computer. Model downloads are large and remain under Ollama’s own local storage.</p></div></header>{models?.ollama_running ? <><div className="privacy-model-row"><div><strong>{models.answer_model}</strong><small>{models.ollama_models.some(model => model.name === models.answer_model) ? 'Installed and ready for Ask Your Files.' : 'Required model is not installed.'}</small></div>{models.ollama_models.some(model => model.name === models.answer_model) ? <button className="danger-button" onClick={() => onRemoveOllama(models.answer_model)}>Remove</button> : <button className="collection-open" onClick={onPullOllama} disabled={report.offline_mode || ollamaPull?.status === 'downloading'}>Download answer model</button>}</div>{ollamaPull && <div className="ollama-download-status" role="status"><div><strong>{ollamaPull.status === 'failed' ? 'Download failed' : ollamaPull.status === 'complete' ? 'Model ready' : ollamaPull.phase}</strong><span>{ollamaPull.error || `${ollamaPull.progress}%${ollamaPull.total ? ` · ${formatBytes(ollamaPull.completed)} of ${formatBytes(ollamaPull.total)}` : ''}`}</span></div><div className="progress-track"><span className="progress-fill" style={{ width: `${ollamaPull.progress}%` }} /></div></div>}{models.ollama_models.filter(model => model.name !== models.answer_model).map(model => <div className="privacy-model-row privacy-ollama-model" key={model.name}><div><strong>{model.name}</strong><small>{formatBytes(model.size)} · installed in Ollama</small></div><button className="danger-button" onClick={() => onRemoveOllama(model.name)}>Remove</button></div>)}</> : <p className="section-description">Ollama is not running. Install and start Ollama to download or remove local answer models.</p>}</section>
       <section className="privacy-note"><LockKeyhole size={17} /><div><strong>Privacy limits</strong><p>Files and index stay under your OS user profile and account permissions. The index is not encrypted separately. Offline mode prevents RecallX model downloads; it does not disconnect your computer from the internet. The local meaning model downloads only when you enable semantic indexing; Ask Your Files uses Ollama if installed. Nothing is sent to RecallX servers and telemetry is not enabled.</p></div></section>
       <p className="privacy-db-location">Database: <code>{report.database_path}</code> · {formatBytes(report.database_bytes)}</p>
@@ -223,8 +259,10 @@ function ScanResults({ scan, query, onQuery }: { scan: RecallXScan; query: strin
   </section>
 }
 
-function AnswerPanel({ answer, loading, query, history, onOpenFile }: { answer: RecallXAnswer | null; loading: boolean; query: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; onOpenFile: (fileId: number) => void }) {
+function AnswerPanel({ answer, loading, query, history, onOpenSource }: { answer: RecallXAnswer | null; loading: boolean; query: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; onOpenSource: (source: RecallXAnswerSource) => void }) {
+  const [notesSaved, setNotesSaved] = useState(false)
   if (!loading && !answer) return null
+  const extractedActions = answer?.answer.split('\n').map(line => line.trim()).filter(line => /^(?:[-*•]\s|\d+[.)]\s|\[[ xX]\]\s)/.test(line)).map(line => line.replace(/^(?:[-*•]\s|\d+[.)]\s|\[[ xX]\]\s)/, '')) || []
   function exportConversation() {
     if (!answer) return
     const transcript = [...history, { role: 'user' as const, content: query }, { role: 'assistant' as const, content: answer.answer }]
@@ -239,12 +277,22 @@ function AnswerPanel({ answer, loading, query, history, onOpenFile }: { answer: 
     anchor.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+  function saveExtractedNotes() {
+    if (!answer) return
+    const actionItems = answer.answer.split('\n').map(line => line.trim()).filter(line => /^(?:[-*•]\s|\d+[.)]\s|\[[ xX]\]\s)/.test(line)).map(line => line.replace(/^(?:[-*•]\s|\d+[.)]\s|\[[ xX]\]\s)/, ''))
+    const note = `# RecallX notes · ${new Date().toLocaleString()}\n\n## Question\n${query}\n\n## Answer\n${answer.answer}\n${actionItems.length ? `\n## Extracted actions\n${actionItems.map(item => `- [ ] ${item}`).join('\n')}\n` : ''}`
+    const saved: Array<{ created_at: string; markdown: string }> = (() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-answer-notes') || '[]'); return Array.isArray(value) ? value as Array<{ created_at: string; markdown: string }> : [] } catch { return [] } })()
+    try { localStorage.setItem('recallx-answer-notes', JSON.stringify([{ created_at: new Date().toISOString(), markdown: note }, ...saved].slice(0, 50))) } catch {}
+    setNotesSaved(true)
+  }
   return <section className="answer-panel" aria-live="polite">
     <div className="answer-heading"><span className="answer-sparkle"><Sparkles size={18} /></span><div><p className="section-kicker">PRIVATE AI ANSWER</p><h2>{loading ? 'Looking through your files…' : 'Here’s what I found'}</h2></div>{!loading && answer && <button className="collection-open" onClick={exportConversation}><Download size={14} /> Export conversation</button>}<span className="answer-local-pill"><LockKeyhole size={13} /> LOCAL MODEL</span></div>
     {history.length > 0 && <details className="answer-conversation"><summary>Recent follow-up context · {Math.ceil(history.length / 2)} earlier exchange{history.length > 2 ? 's' : ''}</summary><div>{history.map((turn, index) => <p className={`conversation-${turn.role}`} key={`${index}-${turn.content.slice(0, 18)}`}><strong>{turn.role === 'user' ? 'You' : 'RecallX'}:</strong> {turn.content}</p>)}</div></details>}
     {loading ? <><div className="answer-loading"><span className="progress-track"><span className="progress-fill" /></span><span>{answer?.answer ? 'Writing a grounded answer…' : `Reading the best passages for “${query}”`}</span></div>{answer?.answer && <p className="answer-text answer-streaming">{answer.answer}<span className="answer-stream-cursor" aria-hidden="true" /></p>}</> : answer && <>
       <p className="answer-text">{answer.answer}</p>
-      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><button className="answer-source-open" onClick={() => onOpenFile(source.file_id)}>{source.name}<ArrowRight size={13} /></button><small>{source.folder_name} · {source.relative_path}</small>{source.source_references?.length ? <small className="answer-source-reference">{source.source_references.join(' · ')}</small> : null}<blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
+      <details className="answer-extract-preview"><summary>Extract action items {extractedActions.length ? `· ${extractedActions.length} found` : ''}</summary>{extractedActions.length ? <ul>{extractedActions.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul> : <p>No explicit checklist items were in this answer. Save the answer as a note to keep its summary and source list.</p>}</details>
+      <div className="favorite-actions"><button className="collection-open" onClick={saveExtractedNotes}><Bookmark size={14} /> {notesSaved ? 'Answer notes saved on this device' : 'Save answer notes on this device'}</button></div>
+      {answer.sources.length > 0 && <div className="answer-sources"><h3>Sources from your library</h3><div className="answer-source-list">{answer.sources.map(source => <article className="answer-source" key={source.citation}><span className="citation-number">[{source.citation}]</span><div><button className="answer-source-open" onClick={() => onOpenSource(source)}>{source.name}<ArrowRight size={13} /></button><small>{source.folder_name} · {source.relative_path}</small>{source.source_references?.map(reference => <button className="answer-source-reference answer-source-jump" key={reference} onClick={() => onOpenSource(source)}>{reference} · preview passage</button>)}<blockquote>{renderMatchedSnippet(source.snippet)}</blockquote></div></article>)}</div></div>}
       <p className="answer-footnote">Generated on this device with {answer.model_name}. Your passages were not sent to a cloud AI service.</p>
     </>}
   </section>
@@ -286,7 +334,7 @@ function SearchResults({ results, loading, query, hasSearched, onPreview, onFeed
     <div className="section-title-row"><div><p className="section-kicker">YOUR LOCAL LIBRARY</p><h2>Search results</h2><p className="section-description">{results[0]?.fuzzy_match ? <>No exact match for <strong className="query-highlight">“{query}”</strong>. Closest indexed terms: <strong className="query-highlight">{results[0].query_suggestion}</strong>.</> : query.trim() ? <>Showing {results.length} {results.length === 1 ? 'match' : 'matches'} for <strong className="query-highlight">“{query}”</strong>.</> : <>Showing {results.length} files matching your filters.</>}</p></div><div className="search-results-actions"><div className="result-view-toggle" role="group" aria-label="Search result layout"><button type="button" aria-label="List view" title="List view" aria-pressed={viewMode === 'list'} className={viewMode === 'list' ? 'active' : ''} onClick={() => onViewMode('list')}><List size={15} /></button><button type="button" aria-label="Grid view" title="Grid view" aria-pressed={viewMode === 'grid'} className={viewMode === 'grid' ? 'active' : ''} onClick={() => onViewMode('grid')}><Grid2X2 size={15} /></button></div><label className="select-results-label"><input type="checkbox" checked={allVisibleSelected} onChange={() => onSelectAll(allVisibleSelected ? selectedFileIds.filter(id => !results.some(result => result.file_id === id)) : [...new Set([...selectedFileIds, ...results.map(result => result.file_id)])].slice(-100))} /> Select visible</label>{selectedFileIds.length > 0 && <button className="collection-open" onClick={onSearchWithinSelected}>Search within selected ({selectedFileIds.length})</button>}{isLimited && <button className="clear-filters" onClick={onClearFileLimit}>Search all files</button>}{selectedFileIds.length > 0 && results.some(result => selectedFileIds.includes(result.file_id)) && <button className="clear-filters" onClick={() => onSelectAll([])}>Clear selection</button>}</div></div>
     <div className={`search-result-list ${viewMode === 'grid' ? 'grid-view' : ''}`}>{results.map(result => <article className="search-result" key={result.file_id}>
       <input className="search-result-select" type="checkbox" checked={selectedFileIds.includes(result.file_id)} onChange={() => onToggleSelection(result.file_id)} aria-label={`Select ${result.name} for search`} />
-      <FileTypeIcon category={result.category} />
+      <FileTypeIcon category={result.category} fileId={result.file_id} withThumbnail={viewMode === 'grid'} />
       <div className="search-result-copy"><div className="search-result-title"><strong>{result.name}</strong><span>{result.extension}</span>{result.match_type && <span className="match-badge">{result.match_type === 'visual' ? 'Visual match' : result.match_type === 'both' ? 'Keyword + meaning' : result.match_type === 'meaning' ? 'Meaning match' : 'Keyword match'}</span>}{result.fuzzy_match && <span className="match-badge">Closest spelling</span>}{result.ocr_lines.length > 0 && <span className="ocr-badge">OCR · {result.ocr_lines.length} lines{result.ocr_lines.some(line => line.page_number) ? ` · p. ${[...new Set(result.ocr_lines.map(line => line.page_number).filter(Boolean))].join(', ')}` : ''}</span>}</div><p>{result.folder_name} · {result.relative_path}</p>{result.source_references?.length ? <div className="source-reference-list"><Bookmark size={12} />{result.source_references.join(' · ')}</div> : null}<blockquote>{renderMatchedSnippet(result.snippet)}</blockquote><details className="match-explanation"><summary>Why this matched</summary><ul>{(result.match_reasons?.length ? result.match_reasons : [result.match_type === 'meaning' ? 'Related to your query by meaning' : 'Matched your search terms']).map(reason => <li key={reason}>{reason}</li>)}</ul></details><div className="search-feedback" aria-label="Rate this result"><span>Was this useful?</span><button type="button" aria-label="Mark result helpful" aria-pressed={result.feedback_rating === 1} onClick={() => onFeedback(result.file_id, 1)}><ThumbsUp size={13} /></button><button type="button" aria-label="Mark result not helpful" aria-pressed={result.feedback_rating === -1} onClick={() => onFeedback(result.file_id, -1)}><ThumbsDown size={13} /></button></div></div>
       <button className="preview-button" onClick={() => onPreview(result)} disabled={previewingFileId === result.file_id}><Eye size={15} /><span>{previewingFileId === result.file_id ? 'Opening…' : 'Preview'}</span></button>
       <button className={`favorite-toggle ${favoriteIds.includes(result.file_id) ? 'is-favorite' : ''}`} title={favoriteIds.includes(result.file_id) ? 'Unpin memory' : 'Pin memory'} aria-label={favoriteIds.includes(result.file_id) ? `Unpin ${result.name}` : `Pin ${result.name}`} aria-pressed={favoriteIds.includes(result.file_id)} onClick={() => onToggleFavorite(result.file_id)}><Bookmark size={16} /></button>
@@ -312,22 +360,41 @@ function ScreenshotPreview({ result, imageUrl, query, onClose, similarResults, s
 
 function UniversalPreview({ result, preview, query, onClose, onCopy }: { result: RecallXSearchResult; preview: RecallXFilePreview; query: string; onClose: () => void; onCopy: () => void }) {
   const pages = preview.pages?.length ? preview.pages : []
-  const sourcePage = result.source_references?.map(value => value.match(/Page (\d+)/i)?.[1]).find(Boolean)
-  const [page, setPage] = useState(Math.max(0, Math.min(pages.length - 1, Number(sourcePage || 1) - 1)))
+  const sourceReference = result.source_references?.[0] || ''
+  const sourcePage = sourceReference.match(/(?:Page|Slide|Sheet) (\d+)/i)?.[1]
+  const sourceFrame = sourceReference.match(/Frame at ([0-9:]+)/i)?.[1]
+  const initialFrame = sourceFrame ? Math.max(0, pages.findIndex(value => value.startsWith(`[Frame at ${sourceFrame}]`))) : -1
+  const [page, setPage] = useState(Math.max(0, Math.min(pages.length - 1, initialFrame >= 0 ? initialFrame : Number(sourcePage || 1) - 1)))
   const [zoom, setZoom] = useState(1)
+  const textStageRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
   const text = pages.length ? pages[page] || '' : preview.text || ''
   const queryTerms = (query.match(/[\p{L}\p{N}]{3,}/gu) || []).slice(0, 8)
   const lines = text.split('\n')
   const isCode = result.category === 'Code' || ['PY', 'JS', 'TS', 'JSX', 'TSX', 'JSON', 'XML', 'HTML', 'CSS', 'C', 'CPP', 'JAVA'].includes(result.extension)
   const markdown = result.extension === 'MD'
+  const tabular = result.category === 'Spreadsheet' && ['CSV', 'XLSX'].includes(result.extension)
+  const tableRows = tabular ? lines.filter(line => !/^\[Sheet \d+\]$/.test(line)).slice(0, 500).map(line => line.split('\t')) : []
+  const tableColumns = Math.min(32, Math.max(0, ...tableRows.map(row => row.length)))
+  const sectionName = result.extension === 'PPTX' ? 'Slide' : result.extension === 'XLSX' ? 'Sheet' : ['MP4', 'WEBM', 'MOV', 'MKV', 'AVI'].includes(result.extension) ? 'Frame' : 'Page'
   const title = preview.kind === 'document' ? 'DOCUMENT PREVIEW' : preview.kind === 'image' ? 'IMAGE PREVIEW' : preview.kind === 'video' ? 'VIDEO PREVIEW' : 'AUDIO PREVIEW'
+  useEffect(() => {
+    if (!queryTerms.length || preview.kind !== 'document') return
+    const frame = window.requestAnimationFrame(() => textStageRef.current?.querySelector('mark')?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [page, query, preview.kind])
+  useEffect(() => {
+    const stamp = pages[page]?.match(/^\[Frame at (\d+):(\d+)\]/)
+    if (preview.kind === 'video' && stamp && videoRef.current) videoRef.current.currentTime = Number(stamp[1]) * 60 + Number(stamp[2])
+  }, [page, preview.kind, preview.dataUrl, pages])
   const highlighted = (value: string) => {
     if (!queryTerms.length) return value
     const pattern = new RegExp(`(${queryTerms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'ig')
     return value.split(pattern).map((part, index) => queryTerms.some(term => part.toLocaleLowerCase() === term.toLocaleLowerCase()) ? <mark key={index}>{part}</mark> : part)
   }
   const renderText = () => {
-    if (isCode) return <pre className="universal-code">{lines.map((line, index) => <span className="code-line" key={index}><i>{index + 1}</i><code>{highlighted(line)}</code></span>)}</pre>
+    if (isCode) return <pre className="universal-code">{lines.map((line, index) => { const tokens = line.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\/.*|\/\*.*?\*\/|#.*|\b(?:async|await|break|case|catch|class|const|continue|def|else|elif|export|extends|false|finally|for|from|function|if|import|in|interface|let|new|not|null|or|pass|private|public|return|static|switch|this|throw|true|try|type|var|void|while|yield)\b|\b\d+(?:\.\d+)?\b)/g).filter(Boolean); return <span className="code-line" key={index}><i>{index + 1}</i><code>{tokens.map((token, tokenIndex) => { const kind = /^(?:"|'|`)/.test(token) ? 'string' : /^(?:\/\/|\/\*|#)/.test(token) ? 'comment' : /^\d/.test(token) ? 'number' : /^(?:async|await|break|case|catch|class|const|continue|def|else|elif|export|extends|false|finally|for|from|function|if|import|in|interface|let|new|not|null|or|pass|private|public|return|static|switch|this|throw|true|try|type|var|void|while|yield)$/.test(token) ? 'keyword' : ''; return kind ? <span className={`code-token ${kind}`} key={tokenIndex}>{highlighted(token)}</span> : <span key={tokenIndex}>{highlighted(token)}</span> })}</code></span> })}</pre>
+    if (tabular) return tableRows.length ? <div className="preview-table-wrap"><table className="preview-data-table"><thead><tr>{Array.from({ length: tableColumns }, (_, index) => <th key={index}>{tableRows[0]?.[index] || `Column ${index + 1}`}</th>)}</tr></thead><tbody>{tableRows.slice(1).map((row, rowIndex) => <tr key={rowIndex}>{Array.from({ length: tableColumns }, (_, index) => <td key={index}>{highlighted(row[index] || '')}</td>)}</tr>)}</tbody></table>{lines.length > 500 && <p className="list-note">Showing the first 500 rows for preview speed.</p>}</div> : <div className="search-empty"><FileSpreadsheet size={22} /><strong>No table data to preview</strong><span>Re-scan this spreadsheet folder to refresh its structured preview.</span></div>
     if (markdown) return <div className="universal-markdown">{lines.map((line, index) => {
       const heading = line.match(/^(#{1,4})\s+(.+)$/)
       if (heading) { const Tag = `h${heading[1].length + 1}` as 'h2' | 'h3' | 'h4' | 'h5'; return <Tag key={index}>{highlighted(heading[2])}</Tag> }
@@ -341,31 +408,62 @@ function UniversalPreview({ result, preview, query, onClose, onCopy }: { result:
     <section className="preview-dialog universal-preview-dialog" role="dialog" aria-modal="true" aria-labelledby="universal-preview-title">
       <header className="preview-header"><div><p className="section-kicker">{title}</p><h2 id="universal-preview-title">{result.name}</h2><p>{result.folder_name} · {result.relative_path}</p></div><button onClick={onClose} aria-label="Close preview"><X size={19} /></button></header>
       {preview.kind === 'image' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><div className="media-preview-toolbar"><button onClick={() => setZoom(value => Math.max(.5, value - .25))} aria-label="Zoom out">−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(value => Math.min(3, value + .25))} aria-label="Zoom in">+</button></div><img className="universal-image" src={preview.dataUrl} alt={`Preview of ${result.name}`} style={{ transform: `scale(${zoom})` }} /></div>
-        : preview.kind === 'video' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><video className="universal-video" src={preview.dataUrl} controls playsInline /></div>
+        : preview.kind === 'video' && preview.dataUrl ? <><div className="preview-stage universal-media-stage"><video ref={videoRef} className="universal-video" src={preview.dataUrl} controls playsInline /></div>{pages.length > 0 && <section className="video-transcript"><h3>On-screen text · {pages.length} sampled frames</h3><p>RecallX checks one frame every 10 seconds. Select a timestamp to jump the video there.</p>{pages.map((frameText, index) => { const stamp = frameText.match(/^\[Frame at ([0-9:]+)\]/)?.[1] || `Frame ${index + 1}`; return <button className={index === page ? 'active' : ''} key={`${stamp}-${index}`} onClick={() => setPage(index)}><time>{stamp}</time><span>{frameText.replace(/^\[Frame at [0-9:]+\]\n?/, '')}</span></button> })}</section>}</>
         : preview.kind === 'audio' && preview.dataUrl ? <div className="preview-stage universal-media-stage"><div className="audio-preview-card"><div className="audio-preview-icon"><FileText size={24} /></div><strong>{result.name}</strong><audio src={preview.dataUrl} controls /></div></div>
         : <>
-          {pages.length > 1 && <nav className="preview-page-nav" aria-label="PDF page navigation"><button onClick={() => setPage(value => Math.max(0, value - 1))} disabled={page === 0}>Previous page</button><span>Page {page + 1} of {pages.length}</span><button onClick={() => setPage(value => Math.min(pages.length - 1, value + 1))} disabled={page === pages.length - 1}>Next page</button></nav>}
-          <div className="preview-stage universal-text-stage" key={page}>{text ? renderText() : <div className="search-empty"><FileText size={22} /><strong>Preview text isn’t available</strong><span>RecallX couldn’t extract readable text from this file. You can still open the original file.</span></div>}</div>
+          {pages.length > 1 && <nav className="preview-page-nav" aria-label={`${sectionName} navigation`}><button onClick={() => setPage(value => Math.max(0, value - 1))} disabled={page === 0}>Previous {sectionName.toLowerCase()}</button><span>{sectionName} {page + 1} of {pages.length}</span><button onClick={() => setPage(value => Math.min(pages.length - 1, value + 1))} disabled={page === pages.length - 1}>Next {sectionName.toLowerCase()}</button></nav>}
+          <div className="preview-stage universal-text-stage" ref={textStageRef} key={page}>{text ? renderText() : <div className="search-empty"><FileText size={22} /><strong>Preview text isn’t available</strong><span>RecallX couldn’t extract readable text from this file. You can still open the original file.</span></div>}</div>
         </>}
-      <footer className="preview-footer universal-preview-footer"><span>{preview.truncated ? 'Preview shortened for performance.' : pages.length ? `${pages.length} PDF pages · matching terms highlighted` : `${result.extension} · matching terms highlighted`}</span><button className="collection-open" onClick={onCopy}><Copy size={14} /> Copy extracted text</button></footer>
+      <footer className="preview-footer universal-preview-footer"><span>{preview.truncated ? 'Preview shortened for performance.' : pages.length ? `${pages.length} ${result.extension === 'PPTX' ? 'slides' : result.extension === 'XLSX' ? 'sheets' : ['MP4', 'WEBM', 'MOV', 'MKV', 'AVI'].includes(result.extension) ? 'sampled frames' : 'PDF pages'} · matching terms highlighted` : `${result.extension} · matching terms highlighted`}</span><button className="collection-open" onClick={onCopy}><Copy size={14} /> Copy extracted text</button></footer>
     </section>
   </div>
 }
 
-function FileTypeIcon({ category }: { category: string }) {
+function FileTypeIcon({ category, fileId, withThumbnail = false }: { category: string; fileId?: number; withThumbnail?: boolean }) {
+  const [thumbnail, setThumbnail] = useState<string | null>(null)
+  const [thumbnailFailed, setThumbnailFailed] = useState(false)
+  useEffect(() => {
+    if (!withThumbnail || !fileId || !window.recallx) { setThumbnail(null); return }
+    let alive = true
+    void window.recallx.getFileThumbnail(fileId).then(value => { if (alive) setThumbnail(value) }).catch(() => { if (alive) setThumbnailFailed(true) })
+    return () => { alive = false }
+  }, [fileId, withThumbnail])
   const Icon = category === 'Image' ? FileImage : category === 'Spreadsheet' ? FileSpreadsheet : category === 'Code' ? FileCode2 : category === 'Archive' ? FileArchive : FileText
-  return <span className={`file-type-icon type-${category.toLowerCase()}`}><Icon size={17} /></span>
+  return <span className={`file-type-icon type-${category.toLowerCase()} ${thumbnail ? 'has-thumbnail' : ''}`} title={thumbnailFailed ? 'Thumbnail preview unavailable' : undefined}>{thumbnail ? <img src={thumbnail} alt="" loading="lazy" /> : <Icon size={17} />}</span>
 }
 
 type DiscoverTab = 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'
 
-function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, onRefresh, onOpenFile, onSearchScreenshots, onTrash, onAnnotate }: { tab: DiscoverTab; payload: unknown; loading: boolean; error: string; annotations: RecallXAnnotation[]; onTab: (tab: DiscoverTab) => void; onRefresh: () => void; onOpenFile: (fileId: number) => void; onSearchScreenshots: () => void; onTrash: (fileId: number) => void; onAnnotate: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => void }) {
+function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, onRefresh, onOpenFile, onReopenSession, onSearchScreenshots, onTrash, onOpenRecycleBin, onAnnotate }: { tab: DiscoverTab; payload: unknown; loading: boolean; error: string; annotations: RecallXAnnotation[]; onTab: (tab: DiscoverTab) => void; onRefresh: () => void; onOpenFile: (fileId: number) => void; onReopenSession: (fileIds: number[]) => void; onSearchScreenshots: () => void; onTrash: (fileId: number) => Promise<RecallXCleanupRecord | false>; onOpenRecycleBin: () => void; onAnnotate: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => void }) {
   const [compareData, setCompareData] = useState<{ files: RecallXExploreFile[]; texts: [string, string] } | null>(null)
   const [compareLoading, setCompareLoading] = useState(false)
   const [graphFolderFilter, setGraphFolderFilter] = useState('')
   const [graphTopicFilter, setGraphTopicFilter] = useState('')
   const [graphZoom, setGraphZoom] = useState(1)
+  const [graphPeriod, setGraphPeriod] = useState<'all' | '30' | '365'>('all')
+  const [graphPan, setGraphPan] = useState({ x: 0, y: 0 })
+  const graphDrag = useRef<{ pointerId: number; x: number; y: number; panX: number; panY: number } | null>(null)
+  const [screenshotFilter, setScreenshotFilter] = useState<'all' | 'saved'>('all')
+  const [savedProjects, setSavedProjects] = useState<Array<{ id: string; name: string; members: number[]; pinned?: boolean; excluded?: number[] }>>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-saved-projects') || '[]'); return Array.isArray(value) ? value.filter(item => item && typeof item.id === 'string' && typeof item.name === 'string' && Array.isArray(item.members)) : [] } catch { return [] } })
+  function persistSavedProjects(next: typeof savedProjects) {
+    setSavedProjects(next)
+    localStorage.setItem('recallx-saved-projects', JSON.stringify(next))
+  }
+  function mergeSavedProject(sourceId: string) {
+    const source = savedProjects.find(item => item.id === sourceId)
+    const target = savedProjects.find(item => item.id !== sourceId)
+    if (!source || !target) return
+    persistSavedProjects(savedProjects.map(item => item.id === target.id ? { ...item, members: [...new Set([...item.members, ...source.members])] } : item).filter(item => item.id !== sourceId))
+  }
+  function exportProjectSummary(project: RecallXProject, name: string, files: RecallXProject['files']) {
+    const markdown = [`# ${name}`, '', `Updated: ${new Date(project.updated_at).toLocaleString()}`, '', project.summary, '', `Topics: ${project.topics.join(', ') || 'None'}`, '', '## Files', ...files.map(file => `- ${file.name} — ${file.relative_path}`)].join('\n')
+    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown' }))
+    const anchor = document.createElement('a'); anchor.href = url; anchor.download = `${name.replace(/[^a-z0-9-_ ]/gi, '').trim() || 'recallx-project'}.md`; anchor.click(); URL.revokeObjectURL(url)
+  }
+  const [activityPeriod, setActivityPeriod] = useState<'all' | 'day' | 'week' | 'month'>('all')
   const [activitySearch, setActivitySearch] = useState('')
+  const [cleanupHistory, setCleanupHistory] = useState<RecallXCleanupRecord[]>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-cleanup-history') || '[]'); return Array.isArray(value) ? value.filter(item => item && typeof item.name === 'string' && typeof item.original_path === 'string' && typeof item.size_bytes === 'number' && typeof item.trashed_at === 'string').slice(0, 100) : [] } catch { return [] } })
+  const [savedVersionGroups, setSavedVersionGroups] = useState<Array<{ id: string; name: string; files: RecallXExploreFile[] }>>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-version-groups') || '[]'); return Array.isArray(value) ? value.filter(item => item && typeof item.id === 'string' && typeof item.name === 'string' && Array.isArray(item.files)) : [] } catch { return [] } })
   const [recommendationsPaused, setRecommendationsPaused] = useState(() => localStorage.getItem('recallx-recommendations-paused') === 'true')
   const [dismissedMemories, setDismissedMemories] = useState<string[]>(() => {
     try { const saved: unknown = JSON.parse(localStorage.getItem('recallx-dismissed-memories') || '[]'); return Array.isArray(saved) ? saved.filter((item): item is string => typeof item === 'string') : [] } catch { return [] }
@@ -382,6 +480,30 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
     } catch (reason) { setCompareData({ files: files.slice(0, 2), texts: [reason instanceof Error ? reason.message : 'The first document could not be read.', 'The second document could not be read.'] }) }
     finally { setCompareLoading(false) }
   }
+  function saveVersionGroup(files: RecallXExploreFile[]) {
+    const name = window.prompt('Name this version group', files.map(file => file.name.replace(/\.[^.]+$/, '')).join(' · ').slice(0, 70))
+    if (name === null || !name.trim() || files.length < 2) return
+    const next = [{ id: `${Date.now()}`, name: name.trim().slice(0, 80), files: files.slice(0, 30) }, ...savedVersionGroups].slice(0, 100)
+    setSavedVersionGroups(next)
+    localStorage.setItem('recallx-version-groups', JSON.stringify(next))
+  }
+  function removeVersionGroup(id: string) {
+    const next = savedVersionGroups.filter(group => group.id !== id)
+    setSavedVersionGroups(next)
+    localStorage.setItem('recallx-version-groups', JSON.stringify(next))
+  }
+  async function trashWithHistory(fileId: number) {
+    const record = await onTrash(fileId)
+    if (!record) return
+    const next = [record, ...cleanupHistory].slice(0, 100)
+    setCleanupHistory(next)
+    localStorage.setItem('recallx-cleanup-history', JSON.stringify(next))
+  }
+  function markCleanupRestored(record: RecallXCleanupRecord) {
+    const next = cleanupHistory.filter(item => item.trashed_at !== record.trashed_at || item.original_path !== record.original_path)
+    setCleanupHistory(next)
+    localStorage.setItem('recallx-cleanup-history', JSON.stringify(next))
+  }
   const titles: Record<DiscoverTab, string> = { screenshots: 'Screenshot Intelligence', graph: 'Knowledge Graph', projects: 'Project Discovery', activity: 'Memory Time Machine', versions: 'Document Versions', declutter: 'Digital Declutter', rediscovery: 'Memory Rediscovery', favorites: 'Pinned memories' }
   const tabs: Array<{ id: DiscoverTab; label: string }> = [{ id: 'screenshots', label: 'Screenshots' }, { id: 'graph', label: 'Knowledge graph' }, { id: 'projects', label: 'Projects' }, { id: 'activity', label: 'Time machine' }, { id: 'versions', label: 'Versions' }, { id: 'declutter', label: 'Declutter' }, { id: 'rediscovery', label: 'Rediscover' }, { id: 'favorites', label: 'Pinned' }]
   const renderContent = () => {
@@ -389,9 +511,10 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
     if (error) return <div className="search-empty"><AlertCircle size={22} /><strong>Could not load this view</strong><span>{error}</span><button className="collection-open" onClick={onRefresh}>Try again</button></div>
     if (tab === 'screenshots') {
       const data = payload as { items?: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories?: Record<string, number> }
-      const items = data?.items || []
+      const allItems = data?.items || []
+      const items = allItems.filter(item => { const saved = annotations.find(annotation => annotation.file_id === item.file_id)?.pinned; return screenshotFilter === 'all' || saved })
       const categories = data?.categories || {}
-      return items.length ? <><div className="discover-category-row"><span>{items.length} indexed images</span>{Object.entries(categories).map(([name, count]) => <span className="discover-topic" key={name}>{name} · {count}</span>)}<button className="collection-open" onClick={onSearchScreenshots}>Search screenshot text</button></div><div className="discover-card-grid">{items.map(item => <article className="discover-card" key={item.file_id}><button className="discover-card-open" onClick={() => onOpenFile(item.file_id)}><FileImage size={18} /><strong>{item.name}</strong></button><span className="discover-kind">{item.kind}</span><small>{item.folder_name} · {item.relative_path}</small><div className="discover-topics">{item.topics.map(topic => <span key={topic}>{topic}</span>)}</div>{(item.urls?.length || item.code_snippets?.length || item.table_detected) ? <details className="screenshot-extracts"><summary>Detected in screenshot{item.urls?.length ? ` · ${item.urls.length} link${item.urls.length === 1 ? '' : 's'}` : ''}{item.code_snippets?.length ? ` · ${item.code_snippets.length} code lines` : ''}{item.table_detected ? ' · table-like layout' : ''}</summary>{item.urls?.map(url => <code key={url}>{url}</code>)}{item.code_snippets?.map((line, index) => <pre key={`${index}-${line}`}>{line}</pre>)}</details> : null}</article>)}</div></> : <div className="search-empty"><FileImage size={22} /><strong>No screenshots indexed yet</strong><span>Scan a folder containing screenshots or images to build visual memories.</span></div>
+      return <><div className="discover-category-row"><span>{items.length} of {allItems.length} indexed images</span><select aria-label="Screenshot collection" value={screenshotFilter} onChange={event => setScreenshotFilter(event.target.value as 'all' | 'saved')}><option value="all">All screenshots</option><option value="saved">Saved collection</option></select>{Object.entries(categories).map(([name, count]) => <span className="discover-topic" key={name}>{name} · {count}</span>)}<button className="collection-open" onClick={onSearchScreenshots}>Search screenshot text</button></div>{items.length ? <div className="discover-card-grid">{items.map(item => { const saved = annotations.find(annotation => annotation.file_id === item.file_id); return <article className="discover-card" key={item.file_id}><button className="discover-card-open" onClick={() => onOpenFile(item.file_id)}><FileImage size={18} /><strong>{item.name}</strong></button><span className="discover-kind">{item.kind}</span><small>{item.folder_name} · {item.relative_path}</small><div className="discover-topics">{item.topics.map(topic => <span key={topic}>{topic}</span>)}</div><div className="favorite-actions"><button className="collection-open" onClick={() => onAnnotate(item.file_id, { pinned: !saved?.pinned, tags: saved?.tags || [], note: saved?.note || '' })}>{saved?.pinned ? 'Remove from saved' : 'Save screenshot'}</button><button className="collection-open" onClick={() => { const value = window.prompt('Screenshot tags separated by commas', saved?.tags.join(', ') || ''); if (value !== null) onAnnotate(item.file_id, { pinned: saved?.pinned || false, tags: value.split(',').map(tag => tag.trim()).filter(Boolean), note: saved?.note || '' }) }}>Edit tags</button></div>{(item.urls?.length || item.code_snippets?.length || item.table_detected) ? <details className="screenshot-extracts"><summary>Detected in screenshot{item.urls?.length ? ` · ${item.urls.length} link${item.urls.length === 1 ? '' : 's'}` : ''}{item.code_snippets?.length ? ` · ${item.code_snippets.length} code lines` : ''}{item.table_detected ? ' · table-like layout' : ''}</summary>{item.urls?.map(url => <code key={url}>{url}</code>)}{item.code_snippets?.map((line, index) => <pre key={`${index}-${line}`}>{line}</pre>)}</details> : null}</article> })}</div> : <div className="search-empty"><FileImage size={22} /><strong>{screenshotFilter === 'saved' ? 'No saved screenshots yet' : 'No screenshots indexed yet'}</strong><span>{screenshotFilter === 'saved' ? 'Save screenshots here to build a personal visual collection.' : 'Scan a folder containing screenshots or images to build visual memories.'}</span></div>}</>
     }
     if (tab === 'graph') {
       const data = payload as RecallXGraphData
@@ -399,7 +522,8 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
       if (!allNodes.length) return <div className="search-empty"><strong>Your graph will grow with your library</strong><span>Index files with searchable text to discover links between ideas.</span></div>
       const folders = [...new Map(allNodes.map(node => [node.folder_id || node.folder_name, node.folder_name])).entries()]
       const topicQuery = graphTopicFilter.trim().toLocaleLowerCase()
-      const nodes = allNodes.filter(node => (!graphFolderFilter || (node.folder_id || node.folder_name) === graphFolderFilter) && (!topicQuery || node.topics.some(topic => topic.toLocaleLowerCase().includes(topicQuery))))
+      const graphCutoff = graphPeriod === 'all' ? 0 : Date.now() - Number(graphPeriod) * 86400000
+      const nodes = allNodes.filter(node => (!graphFolderFilter || (node.folder_id || node.folder_name) === graphFolderFilter) && (!topicQuery || node.topics.some(topic => topic.toLocaleLowerCase().includes(topicQuery))) && (!graphCutoff || Date.parse(node.modified_at) >= graphCutoff))
       const visibleIds = new Set(nodes.map(node => node.file_id))
       const edges = (data.edges || []).filter(edge => visibleIds.has(edge.source) && visibleIds.has(edge.target))
       if (!nodes.length) return <><div className="graph-controls"><select aria-label="Filter graph by folder" value={graphFolderFilter} onChange={event => setGraphFolderFilter(event.target.value)}><option value="">All folders</option>{folders.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select><input aria-label="Filter graph by topic" value={graphTopicFilter} onChange={event => setGraphTopicFilter(event.target.value)} placeholder="Filter by topic" /><button className="clear-filters" onClick={() => { setGraphFolderFilter(''); setGraphTopicFilter('') }}>Clear filters</button></div><div className="search-empty"><strong>No graph files match these filters</strong><span>Try another folder or topic.</span></div></>
@@ -407,11 +531,11 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
       nodes.forEach((node, index) => { const angle = index * 2.39996; const radius = 28 + 232 * Math.sqrt((index + 1) / nodes.length); coords.set(node.file_id, { x: 420 + Math.cos(angle) * radius, y: 260 + Math.sin(angle) * radius * .78 }) })
       const graphEdges = edges.map((edge, index) => { const source = coords.get(edge.source); const target = coords.get(edge.target); return source && target ? <line key={`${edge.source}-${edge.target}-${index}`} x1={source.x} y1={source.y} x2={target.x} y2={target.y} stroke="var(--leaf-ink)" strokeOpacity={Math.max(.08, edge.strength * .5)} strokeWidth={Math.max(.7, edge.strength * 3)}><title>Connected through {edge.reasons.join(', ')}</title></line> : null })
       const exportGraph = () => { const blob = new Blob([JSON.stringify({ nodes, edges, exported_at: new Date().toISOString() }, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const anchor = document.createElement('a'); anchor.href = url; anchor.download = 'recallx-knowledge-graph.json'; anchor.click(); URL.revokeObjectURL(url) }
-      return <><div className="graph-controls"><select aria-label="Filter graph by folder" value={graphFolderFilter} onChange={event => setGraphFolderFilter(event.target.value)}><option value="">All folders</option>{folders.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select><input aria-label="Filter graph by topic" value={graphTopicFilter} onChange={event => setGraphTopicFilter(event.target.value)} placeholder="Filter by topic" /><div className="graph-zoom-controls"><button className="collection-open" aria-label="Zoom out" onClick={() => setGraphZoom(value => Math.max(.7, +(value - .15).toFixed(2)))}>−</button><span>{Math.round(graphZoom * 100)}%</span><button className="collection-open" aria-label="Zoom in" onClick={() => setGraphZoom(value => Math.min(1.8, +(value + .15).toFixed(2)))}>+</button><button className="clear-filters" onClick={() => setGraphZoom(1)}>Reset</button></div><button className="collection-open" onClick={exportGraph}>Export graph</button></div><div className="graph-caption"><span>{nodes.length} files · {edges.length} connections</span><span>Connections use shared local topics and folder context.</span></div><div className="knowledge-graph-canvas"><svg viewBox="0 0 840 520" role="img" aria-label="Interactive map of related documents"><g transform={`translate(420 260) scale(${graphZoom}) translate(-420 -260)`}>{graphEdges}{nodes.map(node => { const point = coords.get(node.file_id)!; const color = node.category === 'Image' ? '#bd806a' : node.category === 'Code' ? '#8a72a7' : node.category === 'Spreadsheet' ? '#63866d' : '#889d5e'; return <g key={node.file_id} className="graph-node" role="button" tabIndex={0} onClick={() => onOpenFile(node.file_id)} onKeyDown={event => { if (event.key === 'Enter') onOpenFile(node.file_id) }}><circle cx={point.x} cy={point.y} r="8" fill={color} /><text x={point.x + 12} y={point.y + 4}>{node.name.length > 24 ? `${node.name.slice(0, 22)}…` : node.name}</text><title>{node.name} · {node.topics.join(', ')}</title></g> })}</g></svg></div><div className="discover-topics graph-topic-list">{[...new Set(nodes.flatMap(node => node.topics))].slice(0, 12).map(topic => <span key={topic}>{topic}</span>)}</div></>
+      return <><div className="graph-controls"><select aria-label="Filter graph by folder" value={graphFolderFilter} onChange={event => setGraphFolderFilter(event.target.value)}><option value="">All folders</option>{folders.map(([id, name]) => <option value={id} key={id}>{name}</option>)}</select><select aria-label="Filter graph by date" value={graphPeriod} onChange={event => setGraphPeriod(event.target.value as typeof graphPeriod)}><option value="all">Any date</option><option value="30">Modified in 30 days</option><option value="365">Modified in 1 year</option></select><input aria-label="Filter graph by topic" value={graphTopicFilter} onChange={event => setGraphTopicFilter(event.target.value)} placeholder="Filter by topic" /><div className="graph-zoom-controls"><button className="collection-open" aria-label="Zoom out" onClick={() => setGraphZoom(value => Math.max(.7, +(value - .15).toFixed(2)))}>−</button><span>{Math.round(graphZoom * 100)}%</span><button className="collection-open" aria-label="Zoom in" onClick={() => setGraphZoom(value => Math.min(1.8, +(value + .15).toFixed(2)))}>+</button><button className="clear-filters" onClick={() => { setGraphZoom(1); setGraphPan({ x: 0, y: 0 }) }}>Reset view</button></div><button className="collection-open" onClick={exportGraph}>Export graph</button></div><div className="graph-caption"><span>{nodes.length} files · {edges.length} connections</span><span>Drag to pan · shared topics and folder context create connections.</span></div><div className="knowledge-graph-canvas"><svg viewBox="0 0 840 520" role="img" aria-label="Interactive map of related documents" onPointerDown={event => { if (event.target instanceof SVGElement && event.target.tagName === 'svg') { graphDrag.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX: graphPan.x, panY: graphPan.y }; event.currentTarget.setPointerCapture(event.pointerId) } }} onPointerMove={event => { const drag = graphDrag.current; if (drag?.pointerId === event.pointerId) { const bounds = event.currentTarget.getBoundingClientRect(); setGraphPan({ x: drag.panX + (event.clientX - drag.x) * 840 / bounds.width, y: drag.panY + (event.clientY - drag.y) * 520 / bounds.height }) } }} onPointerUp={event => { if (graphDrag.current?.pointerId === event.pointerId) graphDrag.current = null }} onPointerCancel={() => { graphDrag.current = null }}><g transform={`translate(${420 + graphPan.x} ${260 + graphPan.y}) scale(${graphZoom}) translate(-420 -260)`}>{graphEdges}{nodes.map(node => { const point = coords.get(node.file_id)!; const color = node.category === 'Image' ? '#bd806a' : node.category === 'Code' ? '#8a72a7' : node.category === 'Spreadsheet' ? '#63866d' : '#889d5e'; return <g key={node.file_id} className="graph-node" role="button" tabIndex={0} onClick={() => onOpenFile(node.file_id)} onKeyDown={event => { if (event.key === 'Enter') onOpenFile(node.file_id) }}><circle cx={point.x} cy={point.y} r="8" fill={color} /><text x={point.x + 12} y={point.y + 4}>{node.name.length > 24 ? `${node.name.slice(0, 22)}…` : node.name}</text><title>{node.name} · {node.topics.join(', ')}</title></g> })}</g></svg></div><div className="discover-topics graph-topic-list">{[...new Set(nodes.flatMap(node => node.topics))].slice(0, 12).map(topic => <span key={topic}>{topic}</span>)}</div></>
     }
     if (tab === 'projects') {
-      const projects = payload as RecallXProject[]
-      return projects?.length ? <div className="project-discovery-grid">{projects.map(project => <article className="project-discovery-card" key={project.id}><div className="project-discovery-heading"><span className="project-discovery-icon"><FolderOpen size={18} /></span><div><h2>{project.name}</h2><small>{project.folder_name} · {project.file_count} related files</small></div><span className="project-updated">{formatDate(project.updated_at)}</span></div><p className="project-summary">{project.summary}</p><div className="discover-topics">{project.topics.map(topic => <span key={topic}>{topic}</span>)}</div><div className="project-member-list">{project.files.slice(0, 8).map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileTypeIcon category={file.category} /><span><strong>{file.name}</strong><small>{file.relative_path}</small></span></button>)}</div></article>)}</div> : <div className="search-empty"><FolderOpen size={22} /><strong>No project clusters yet</strong><span>Add related files to a shared folder or subfolder. RecallX will suggest a workspace when it finds a cluster.</span></div>
+      const discoveredProjects = (payload as RecallXProject[]) || []; const knownProjectIds = new Set(discoveredProjects.map(project => project.id)); const allFiles = discoveredProjects.flatMap(project => project.files); const projects = [...discoveredProjects, ...savedProjects.filter(item => !knownProjectIds.has(item.id)).map(item => ({ id: item.id, name: item.name, folder_name: 'Saved workspace', updated_at: new Date().toISOString(), summary: 'A personal workspace of selected files.', topics: [], file_count: item.members.length, files: allFiles.filter(file => item.members.includes(file.file_id)) }))].sort((a, b) => Number(savedProjects.some(item => item.id === b.id && item.pinned)) - Number(savedProjects.some(item => item.id === a.id && item.pinned)))
+      return projects?.length ? <div className="project-discovery-grid">{projects.map(project => { const saved = savedProjects.find(item => item.id === project.id); const memberIds = saved?.members || project.files.map(file => file.file_id); const visibleFiles = project.files.filter(file => memberIds.includes(file.file_id)); return <article className="project-discovery-card" key={project.id}><div className="project-discovery-heading"><span className="project-discovery-icon"><FolderOpen size={18} /></span><div><h2>{saved?.name || project.name}</h2><small>{project.folder_name} · {visibleFiles.length} workspace files</small></div><span className="project-updated">{formatDate(project.updated_at)}</span></div><p className="project-summary">{project.summary}</p><div className="discover-topics">{project.topics.map(topic => <span key={topic}>{topic}</span>)}</div><div className="favorite-actions"><button className="collection-open" onClick={() => { const name = window.prompt('Name this saved workspace', saved?.name || project.name); if (name === null) return; const next = saved ? savedProjects.map(item => item.id === project.id ? { ...item, name: name.trim().slice(0, 80) || project.name } : item) : [...savedProjects, { id: project.id, name: name.trim().slice(0, 80) || project.name, members: project.files.map(file => file.file_id) }]; setSavedProjects(next); localStorage.setItem('recallx-saved-projects', JSON.stringify(next)) }}>{saved ? 'Edit workspace' : 'Save workspace'}</button>{saved && <button className="collection-open" onClick={() => persistSavedProjects(savedProjects.filter(item => item.id !== project.id))}>Unsave</button>}{saved && <button className="collection-open" onClick={() => persistSavedProjects(savedProjects.map(item => item.id === project.id ? { ...item, pinned: !item.pinned } : item))}>{saved.pinned ? 'Unpin' : 'Pin'}</button>}{saved && saved.members.length > 1 && <button className="collection-open" onClick={() => { const moved = saved.members.slice(Math.ceil(saved.members.length / 2)); const splitId = `${project.id}-split-${Date.now()}`; persistSavedProjects(savedProjects.map(item => item.id === project.id ? { ...item, members: item.members.filter(id => !moved.includes(id)) } : item).concat({ id: splitId, name: `${saved.name} · Part 2`, members: moved, pinned: false })) }}>Split members</button>}{saved && savedProjects.length > 1 && <button className="collection-open" onClick={() => { const candidate = savedProjects.find(item => item.id !== project.id); if (candidate && window.confirm(`Merge ${saved.name} into ${candidate.name}?`)) mergeSavedProject(project.id) }}>Merge into another</button>}<button className="collection-open" onClick={() => exportProjectSummary(project, saved?.name || project.name, visibleFiles)}>Export summary</button></div><div className="project-member-list">{project.files.slice(0, 8).map(file => { const included = memberIds.includes(file.file_id); return <div className="project-member-row" key={file.file_id}><button onClick={() => onOpenFile(file.file_id)}><FileTypeIcon category={file.category} /><span><strong>{file.name}</strong><small>{file.relative_path}</small></span></button>{saved && <button className="clear-filters" onClick={() => { const next = savedProjects.map(item => item.id === project.id ? { ...item, members: included ? item.members.filter(id => id !== file.file_id) : [...item.members, file.file_id] } : item); setSavedProjects(next); localStorage.setItem('recallx-saved-projects', JSON.stringify(next)) }}>{included ? 'Remove' : 'Add'}</button>}</div> })}</div></article> })}</div> : <div className="search-empty"><FolderOpen size={22} /><strong>No project clusters yet</strong><span>Add related files to a shared folder or subfolder. RecallX will suggest a workspace when it finds a cluster.</span></div>
     }
     if (tab === 'activity') {
       const data = payload as RecallXActivityData
@@ -421,14 +545,29 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
       const today = new Date(); today.setUTCHours(0, 0, 0, 0)
       const heatmapDays = Array.from({ length: 182 }, (_, index) => { const day = new Date(today); day.setUTCDate(day.getUTCDate() - (181 - index)); const date = day.toISOString().slice(0, 10); const count = counts.get(date) || 0; return { date, count, level: count === 0 ? 0 : count < 3 ? 1 : count < 8 ? 2 : count < 16 ? 3 : 4 } })
       const sessionQuery = activitySearch.trim().toLocaleLowerCase()
-      const sessions = data.sessions.filter(session => !sessionQuery || `${session.folder_name} ${session.files.join(' ')}`.toLocaleLowerCase().includes(sessionQuery))
-      return <><div className="graph-caption"><span>{data.sessions.length} observed work sessions</span><span>History is local and capped at {data.retention_limit.toLocaleString()} events. Recording begins when files change.</span></div><section className="activity-heatmap-panel" aria-label="Six month observed file activity"><div><strong>Activity over the last 26 weeks</strong><small>Only changes RecallX observed are shown.</small></div><div className="activity-heatmap">{heatmapDays.map(day => <span key={day.date} data-level={day.level} title={`${day.date}: ${day.count} observed ${day.count === 1 ? 'change' : 'changes'}`} aria-label={`${day.date}: ${day.count} observed changes`} />)}</div><footer><span>Less</span><i data-level="0" /><i data-level="1" /><i data-level="2" /><i data-level="3" /><i data-level="4" /><span>More</span></footer></section><label className="activity-session-search"><Search size={15} /><input aria-label="Search observed work sessions" value={activitySearch} onChange={event => setActivitySearch(event.target.value)} placeholder="Search past sessions by folder or file name" />{activitySearch && <button className="clear-filters" onClick={() => setActivitySearch('')}>Clear</button>}</label><div className="activity-session-list">{sessions.length ? sessions.map((session, index) => <section className="activity-session" key={`${session.started_at}-${index}`}><header><div><strong>{session.folder_name}</strong><small>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(session.started_at))}</small></div><span>{session.event_count} changes</span></header><div className="activity-event-list">{session.files.map(path => <div key={path}><Clock3 size={14} /><span>{path}</span></div>)}</div>{session.file_ids.length > 0 && <button className="collection-open" onClick={() => onOpenFile(session.file_ids[0])}>Open a file from this session<ArrowRight size={13} /></button>}</section>) : <div className="search-empty"><strong>No sessions match that search</strong><span>Try a folder or file name from your local history.</span></div>}</div></>
+      const searchedSessions = data.sessions.filter(session => !sessionQuery || `${session.folder_name} ${session.files.join(' ')}`.toLocaleLowerCase().includes(sessionQuery))
+      const sessions = activityPeriod === 'all' ? searchedSessions : (() => {
+        const groups = new Map<string, typeof searchedSessions[number]>()
+        for (const session of searchedSessions) {
+          const date = new Date(session.started_at)
+          const bucketDate = new Date(date)
+          if (activityPeriod === 'day') bucketDate.setHours(0, 0, 0, 0)
+          if (activityPeriod === 'week') { bucketDate.setHours(0, 0, 0, 0); bucketDate.setDate(bucketDate.getDate() - ((bucketDate.getDay() + 6) % 7)) }
+          if (activityPeriod === 'month') bucketDate.setDate(1)
+          const bucket = `${session.folder_name}:${activityPeriod === 'day' ? bucketDate.toLocaleDateString() : activityPeriod === 'week' ? bucketDate.toLocaleDateString() : `${bucketDate.getFullYear()}-${bucketDate.getMonth() + 1}`}`
+          const existing = groups.get(bucket)
+          if (existing) { existing.started_at = new Date(existing.started_at) < date ? existing.started_at : session.started_at; existing.ended_at = new Date(existing.ended_at) > new Date(session.ended_at) ? existing.ended_at : session.ended_at; existing.event_count += session.event_count; existing.files = [...new Set([...existing.files, ...session.files])].slice(0, 40); existing.file_ids = [...new Set([...existing.file_ids, ...session.file_ids])].slice(0, 40); for (const [kind, count] of Object.entries(session.event_types || {})) existing.event_types![kind] = (existing.event_types![kind] || 0) + count }
+          else groups.set(bucket, { ...session, files: [...session.files], file_ids: [...session.file_ids], event_types: { ...(session.event_types || {}) } })
+        }
+        return [...groups.values()].sort((a, b) => b.started_at.localeCompare(a.started_at))
+      })()
+      return <><div className="graph-caption"><span>{sessions.length} {activityPeriod === 'all' ? 'observed work sessions' : `${activityPeriod} activity groups`}</span><span>History is local and capped at {data.retention_limit.toLocaleString()} events. Recording begins when files change.</span></div><section className="activity-heatmap-panel" aria-label="Six month observed file activity"><div><strong>Activity over the last 26 weeks</strong><small>Only changes RecallX observed are shown.</small></div><div className="activity-heatmap">{heatmapDays.map(day => <span key={day.date} data-level={day.level} title={`${day.date}: ${day.count} observed ${day.count === 1 ? 'change' : 'changes'}`} aria-label={`${day.date}: ${day.count} observed changes`} />)}</div><footer><span>Less</span><i data-level="0" /><i data-level="1" /><i data-level="2" /><i data-level="3" /><i data-level="4" /><span>More</span></footer></section><div className="graph-controls"><label><span>Session view</span><select aria-label="Group activity sessions" value={activityPeriod} onChange={event => setActivityPeriod(event.target.value as typeof activityPeriod)}><option value="all">Individual sessions</option><option value="day">Group by day</option><option value="week">Group by week</option><option value="month">Group by month</option></select></label></div><label className="activity-session-search"><Search size={15} /><input aria-label="Search observed work sessions" value={activitySearch} onChange={event => setActivitySearch(event.target.value)} placeholder="Search past sessions by folder or file name" />{activitySearch && <button className="clear-filters" onClick={() => setActivitySearch('')}>Clear</button>}</label><div className="activity-session-list">{sessions.length ? sessions.map((session, index) => { const changes = session.event_types || {}; const summary = [`${changes.created || 0} created`, `${changes.modified || 0} changed`, `${changes.deleted || 0} deleted`].join(' · '); return <section className="activity-session" key={`${session.started_at}-${index}`}><header><div><strong>{session.folder_name}</strong><small>{activityPeriod === 'all' ? new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(session.started_at)) : `${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(session.started_at))} – ${new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(session.ended_at))}`}</small></div><span>{session.event_count} changes</span></header><p className="session-summary">{summary} · {session.files.length} unique files</p><div className="activity-event-list">{session.files.map(path => <div key={path}><Clock3 size={14} /><span>{path}</span></div>)}</div>{session.file_ids.length > 0 && <div className="favorite-actions"><button className="collection-open" onClick={() => onOpenFile(session.file_ids[0])}>Open a file<ArrowRight size={13} /></button><button className="collection-open" onClick={() => onReopenSession(session.file_ids)}>Reopen {session.file_ids.length} session files</button></div>}</section> }) : <div className="search-empty"><strong>No sessions match that search</strong><span>Try a folder or file name from your local history.</span></div>}</div></>
     }
     if (tab === 'declutter') {
       const data = payload as RecallXDeclutterData
       const candidates = [...(data?.large_files || []), ...(data?.forgotten_downloads || [])].filter((file, index, items) => items.findIndex(item => item.file_id === file.file_id) === index)
       const maxFolder = Math.max(1, ...(data?.by_folder || []).map(row => row.size_bytes))
-      return <><div className="summary-grid"><div className="summary-card"><span>Indexed library</span><strong>{formatBytes(data?.total_bytes || 0)}</strong></div><div className="summary-card"><span>Files reviewed</span><strong>{(data?.file_count || 0).toLocaleString()}</strong></div><div className="summary-card"><span>Duplicate groups</span><strong>{data?.exact_duplicates?.length || 0}</strong></div></div><div className="graph-caption"><span>Space by folder</span><span>Cleanup sends files to the Windows Recycle Bin after confirmation.</span></div><div className="declutter-bars">{(data?.by_folder || []).slice(0, 8).map(row => <div key={row.name}><span>{row.name}</span><div><i style={{ width: `${Math.max(2, row.size_bytes / maxFolder * 100)}%` }} /></div><b>{formatBytes(row.size_bytes)}</b></div>)}</div><section className="version-groups"><h3>Large or forgotten files</h3>{candidates.length ? candidates.slice(0, 40).map(file => <article className="version-group" key={file.file_id}><div className="declutter-file"><button onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button><span>{formatBytes(file.size_bytes || 0)}</span><button className="collection-delete" title="Move to Windows Recycle Bin" aria-label={`Move ${file.name} to Recycle Bin`} onClick={() => onTrash(file.file_id)}><Trash2 size={16} /></button></div></article>) : <div className="search-empty"><Check size={22} /><strong>No cleanup candidates right now</strong><span>RecallX will surface large files and older items from Downloads here.</span></div>}</section><section className="version-groups"><h3>Exact duplicate groups</h3>{data?.exact_duplicates?.length ? data.exact_duplicates.slice(0, 20).map(group => <div className="version-group" key={group.content_hash}><h3>{group.copies} identical copies · {formatBytes(group.files[0]?.size_bytes || 0)} each</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><Copy size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button>)}</div>) : <p className="section-description">No identical copies were found in the indexed library.</p>}</section></>
+      return <><div className="summary-grid"><div className="summary-card"><span>Indexed library</span><strong>{formatBytes(data?.total_bytes || 0)}</strong></div><div className="summary-card"><span>Files reviewed</span><strong>{(data?.file_count || 0).toLocaleString()}</strong></div><div className="summary-card"><span>Duplicate groups</span><strong>{data?.exact_duplicates?.length || 0}</strong></div><div className="summary-card"><span>Potentially reclaimable · exact copies only</span><strong>{formatBytes(data?.estimated_recoverable_bytes || 0)}</strong></div></div><div className="graph-caption"><span>Space by folder</span><span>Cleanup sends files to the Windows Recycle Bin after confirmation. Estimates count exact duplicate copies only.</span></div><div className="declutter-bars">{(data?.by_folder || []).slice(0, 8).map(row => <div key={row.name}><span>{row.name}</span><div><i style={{ width: `${Math.max(2, row.size_bytes / maxFolder * 100)}%` }} /></div><b>{formatBytes(row.size_bytes)}</b></div>)}</div><section className="version-groups"><h3>Large or forgotten files</h3>{candidates.length ? candidates.slice(0, 40).map(file => <article className="version-group" key={file.file_id}><div className="declutter-file"><button onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button><span>{formatBytes(file.size_bytes || 0)}</span><button className="collection-delete" title="Move to Windows Recycle Bin" aria-label={`Move ${file.name} to Recycle Bin`} onClick={() => void trashWithHistory(file.file_id)}><Trash2 size={16} /></button></div></article>) : <div className="search-empty"><Check size={22} /><strong>No cleanup candidates right now</strong><span>RecallX will surface large files and older items from Downloads here.</span></div>}</section><section className="version-groups"><h3>Redundant document suggestions</h3>{data?.redundant_documents?.length ? data.redundant_documents.slice(0, 20).map((group, index) => <article className="version-group" key={`redundant-${index}`}><h3>Similar text · {Math.round(group.similarity * 100)}%</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path} · {formatDate(file.modified_at)}</small></span></button>)}</article>) : <p className="section-description">No strongly similar document pairs found among the indexed files.</p>}</section><section className="version-groups"><h3>Exact duplicate groups</h3>{data?.exact_duplicates?.length ? data.exact_duplicates.slice(0, 20).map(group => <div className="version-group" key={group.content_hash}><h3>{group.copies} identical copies · {formatBytes(group.files[0]?.size_bytes || 0)} each</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><Copy size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button>)}</div>) : <p className="section-description">No identical copies were found in the indexed library.</p>}</section><section className="version-groups"><header className="cleanup-history-heading"><div><h3>Cleanup history</h3><p>Files moved from RecallX stay in the Windows Recycle Bin until you empty it.</p></div><button className="collection-open" onClick={onOpenRecycleBin}><Trash2 size={14} /> Open Recycle Bin</button></header>{cleanupHistory.length ? cleanupHistory.map(record => <article className="cleanup-history-row" key={`${record.trashed_at}-${record.original_path}`}><div><strong>{record.name}</strong><small>{record.original_path} · {formatBytes(record.size_bytes)} · {formatDate(record.trashed_at)}</small></div><button className="clear-filters" onClick={() => markCleanupRestored(record)}>I restored this file</button></article>) : <p className="section-description">No cleanup actions recorded yet.</p>}</section></>
     }
     if (tab === 'rediscovery') {
       const data = payload as RecallXRediscoveryData
@@ -443,9 +582,10 @@ function DiscoverWorkspace({ tab, payload, loading, error, annotations, onTab, o
     const data = payload as RecallXVersionData
     const exact = data?.exact_duplicates || []
     const near = data?.near_duplicates || []
-    return exact.length || near.length ? <div className="version-groups"><div className="graph-caption"><span>{exact.length} exact duplicate groups · {near.length} likely near-duplicates</span><span>Suggestions only. RecallX never deletes or changes originals.</span></div>{exact.map(group => <section className="version-group" key={group.content_hash}><h3>Exact duplicate · {group.copies} copies · {formatBytes(group.files[0]?.size_bytes || 0)}</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><Copy size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button>)}</section>)}{near.map((group, index) => { const newestFileId = group.files.reduce((newest, file) => Date.parse(file.modified_at) > Date.parse(newest.modified_at) ? file : newest, group.files[0])?.file_id; return <section className="version-group" key={`near-${index}`}><h3>Similar content · {Math.round(group.similarity * 100)}% overlap</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}{file.file_id === newestFileId ? ' · Most recently modified' : ''}</small></span></button>)}<button className="version-compare-action" onClick={() => void compareFiles(group.files)} disabled={compareLoading}>{compareLoading ? 'Loading documents…' : 'Compare extracted text'}</button></section> })}</div> : <div className="search-empty"><Copy size={22} /><strong>No duplicates or version candidates found</strong><span>As files are indexed, RecallX checks smaller files for exact matches and compares extracted text for likely near-duplicates.</span></div>
+    const similarImages = data?.similar_images || []
+    return exact.length || near.length || similarImages.length || savedVersionGroups.length ? <div className="version-groups">{savedVersionGroups.length > 0 && <section className="version-group"><h3>Saved version groups · stored on this device</h3>{savedVersionGroups.map(group => <div className="saved-version-group" key={group.id}><header><strong>{group.name}</strong><button className="collection-delete" title="Remove saved group" aria-label={`Remove ${group.name}`} onClick={() => removeVersionGroup(group.id)}><X size={14} /></button></header>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><History size={15} /><span><strong>{file.name}</strong><small>{file.relative_path} · {formatDate(file.modified_at)}</small></span></button>)}</div>)}</section>}<div className="graph-caption"><span>{exact.length} exact duplicate groups · {near.length} likely text versions · {similarImages.length} similar screenshot pairs</span><span>Suggestions only. Similarity is local and RecallX never deletes or changes originals.</span></div>{exact.map(group => <section className="version-group" key={group.content_hash}><h3>Exact duplicate · {group.copies} copies · {formatBytes(group.files[0]?.size_bytes || 0)}</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><Copy size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path} · {formatDate(file.modified_at)}</small></span></button>)}<button className="collection-open" onClick={() => saveVersionGroup(group.files)}>Save version group</button></section>)}{near.map((group, index) => { const newestFileId = group.files.reduce((newest, file) => Date.parse(file.modified_at) > Date.parse(newest.modified_at) ? file : newest, group.files[0])?.file_id; return <section className="version-group" key={`near-${index}`}><h3>Similar content · {Math.round(group.similarity * 100)}% overlap</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileText size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}{file.file_id === newestFileId ? ' · Most recently modified' : ''} · {formatDate(file.modified_at)}</small></span></button>)}<div className="favorite-actions"><button className="version-compare-action" onClick={() => void compareFiles(group.files)} disabled={compareLoading}>{compareLoading ? 'Loading documents…' : 'Compare extracted text'}</button><button className="collection-open" onClick={() => saveVersionGroup(group.files)}>Save version group</button></div></section> })}{similarImages.map((group, index) => <section className="version-group" key={`image-${index}`}><h3>Similar screenshot · {Math.round(group.similarity * 100)}% visual match</h3>{group.files.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><FileImage size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path} · {formatDate(file.modified_at)}</small></span></button>)}<button className="collection-open" onClick={() => saveVersionGroup(group.files)}>Save version group</button></section>)}</div> : <div className="search-empty"><Copy size={22} /><strong>No duplicates or version candidates found</strong><span>As files are indexed, RecallX checks smaller files for exact matches and compares extracted text for likely near-duplicates.</span></div>
   }
-  return <><section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, CONNECTED</p><h1>Discover your memories</h1><p className="intro-copy">Explore screenshots, project clusters, file connections, activity, and versions.</p></div><button className="collection-open" onClick={onRefresh}>Refresh view</button></section><nav className="discover-tabs" aria-label="Discovery features">{tabs.map(item => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => onTab(item.id)}>{item.label}</button>)}</nav><section className="discover-panel"><div className="section-title-row"><div><p className="section-kicker">LOCAL DISCOVERY</p><h2>{titles[tab]}</h2></div></div>{renderContent()}</section>{compareData && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setCompareData(null) }}><section className="version-compare-dialog" role="dialog" aria-modal="true" aria-label="Compare document text"><header className="preview-header"><div><p className="section-kicker">DOCUMENT COMPARISON</p><h2>Compare extracted text</h2><p>Green lines were found only in the right file. Red lines were found only in the left file.</p></div><button onClick={() => setCompareData(null)} aria-label="Close comparison"><X size={19} /></button></header><div className="version-compare-columns">{compareData.files.map((file, index) => <section key={file.file_id}><h3>{file.name}</h3><pre>{renderTextDiff(compareData.texts[index as 0 | 1], compareData.texts[(1 - index) as 0 | 1], index === 0 ? 'left' : 'right')}</pre></section>)}</div></section></div>}</>
+  return <><section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, CONNECTED</p><h1>Discover your memories</h1><p className="intro-copy">Explore screenshots, project clusters, file connections, activity, and versions.</p></div><button className="collection-open" onClick={onRefresh}>Refresh view</button></section><nav className="discover-tabs" aria-label="Discovery features">{tabs.map(item => <button key={item.id} className={tab === item.id ? 'active' : ''} onClick={() => onTab(item.id)}>{item.label}</button>)}</nav><section className="discover-panel"><div className="section-title-row"><div><p className="section-kicker">LOCAL DISCOVERY</p><h2>{titles[tab]}</h2></div></div>{renderContent()}{tab === 'versions' && (((payload as RecallXVersionData | null)?.version_timeline || []).length > 0) && <section className="version-groups"><h3>Observed version timeline</h3><p className="section-description">RecallX shows changes it observed while watching your folders. It does not retain old document contents.</p>{(payload as RecallXVersionData).version_timeline!.slice(0, 40).map(group => <article className="version-group" key={`${group.folder_id}:${group.relative_path}`}><h3>{group.relative_path}</h3><p className="section-description">{group.folder_name}</p>{group.events.map((event, index) => <div className="version-timeline-event" key={`${event.observed_at}-${index}`}><History size={14} /><span>{event.event_type}</span><time>{formatDate(event.observed_at)}</time>{event.file_id && <button className="clear-filters" onClick={() => onOpenFile(event.file_id!)}>Open current file</button>}</div>)}</article>)}</section>}{tab === 'declutter' && <section className="version-groups sensitive-file-audit"><h3>Files that may contain sensitive data</h3><p className="section-description">RecallX flags names and paths that look sensitive. Review these yourself; they are never cleanup recommendations.</p>{((payload as RecallXDeclutterData | null)?.sensitive_files || []).length ? (payload as RecallXDeclutterData).sensitive_files!.map(file => <button key={file.file_id} onClick={() => onOpenFile(file.file_id)}><LockKeyhole size={15} /><span><strong>{file.name}</strong><small>{file.folder_name} · {file.relative_path}</small></span></button>) : <p className="section-description">No likely sensitive paths were detected among indexed files.</p>}</section>}{tab === 'rediscovery' && !recommendationsPaused && <section className="version-groups weekly-recommendations"><h3>Weekly memory picks</h3><p className="section-description">RecallX ranks recent files using activity and topics from the memories you’ve saved.</p>{((payload as RecallXRediscoveryData | null)?.weekly || []).filter(file => !dismissedMemories.includes(`weekly:${file.file_id}`)).map(file => <article className="rediscovery-row-card" key={file.file_id}><button className="rediscovery-row" onClick={() => onOpenFile(file.file_id)}><Sparkles size={16} /><span><strong>{file.name}</strong><small>{file.folder_name} · {formatDate(file.modified_at)} · personalized activity pick</small></span></button><div><button className="collection-open" onClick={() => { const saved = annotations.find(item => item.file_id === file.file_id); onAnnotate(file.file_id, { pinned: true, tags: saved?.tags || [], note: saved?.note || '' }) }}>{annotations.find(item => item.file_id === file.file_id)?.pinned ? 'Saved' : 'Save memory'}</button><button className="collection-delete" aria-label={`Dismiss ${file.name}`} title="Dismiss recommendation" onClick={() => dismissMemory(`weekly:${file.file_id}`)}><X size={15} /></button></div></article>)}</section>}</section>{compareData && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setCompareData(null) }}><section className="version-compare-dialog" role="dialog" aria-modal="true" aria-label="Compare document text"><header className="preview-header"><div><p className="section-kicker">DOCUMENT COMPARISON</p><h2>Compare extracted text</h2><p>Green lines were found only in the right file. Red lines were found only in the left file.</p></div><button onClick={() => setCompareData(null)} aria-label="Close comparison"><X size={19} /></button></header><div className="version-compare-columns">{compareData.files.map((file, index) => <section key={file.file_id}><h3>{file.name}</h3><pre>{renderTextDiff(compareData.texts[index as 0 | 1], compareData.texts[(1 - index) as 0 | 1], index === 0 ? 'left' : 'right')}</pre></section>)}</div></section></div>}</>
 }
 
 function QuickRecallOverlay() {
@@ -454,6 +594,7 @@ function QuickRecallOverlay() {
   const [results, setResults] = useState<RecallXSearchResult[]>([])
   const [selected, setSelected] = useState(0)
   const [loading, setLoading] = useState(false)
+  const [semanticReady, setSemanticReady] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [recentSearches, setRecentSearches] = useState<string[]>(() => {
@@ -474,22 +615,31 @@ function QuickRecallOverlay() {
   }, [])
 
   useEffect(() => {
+    let active = true
+    if (window.recallx) void window.recallx.getSemanticStatus().then(status => {
+      if (active) setSemanticReady(status.status === 'ready')
+    }).catch(() => { if (active) setSemanticReady(false) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
     const term = query.trim()
     if (!term || !window.recallx) { setResults([]); setLoading(false); return }
     let current = true
     setLoading(true)
     const timer = window.setTimeout(() => {
-      void window.recallx!.searchFiles(term, { sort: 'relevance' }).then(matches => {
+      const api = window.recallx!
+      void searchQuickRecall(api, term, semanticReady, (matches, stage) => {
         if (!current) return
         setResults(matches.slice(0, 10))
         setSelected(0)
-        setError('')
+        if (stage === 'keyword') { setError(''); setLoading(false) }
       }).catch(reason => {
         if (current) setError(reason instanceof Error ? reason.message : 'Quick Recall could not search your library.')
       }).finally(() => { if (current) setLoading(false) })
     }, 140)
     return () => { current = false; window.clearTimeout(timer) }
-  }, [query])
+  }, [query, semanticReady])
 
   function rememberFile(file: RecallXSearchResult) {
     setRecentFiles(previous => {
@@ -577,7 +727,9 @@ function App() {
 
 function MainApp() {
   const [page, setPage] = useState<Page>('home')
+  const [showSampleLibrary, setShowSampleLibrary] = useState(false)
   const [dark, setDark] = useState(() => localStorage.getItem('recallx-theme') !== 'light')
+  const [accentColor, setAccentColor] = useState(() => localStorage.getItem('recallx-accent') || 'violet')
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
   const [resultView, setResultView] = useState<'list' | 'grid'>(() => localStorage.getItem('recallx-result-view') === 'grid' ? 'grid' : 'list')
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -593,6 +745,8 @@ function MainApp() {
   const [privacyModels, setPrivacyModels] = useState<RecallXPrivacyModels | null>(null)
   const [plugins, setPlugins] = useState<RecallXPlugin[]>([])
   const [ollamaPull, setOllamaPull] = useState<RecallXOllamaPull | null>(null)
+  const [visualJob, setVisualJob] = useState<RecallXModelJob | null>(null)
+  const [transcriptionJob, setTranscriptionJob] = useState<RecallXModelJob | null>(null)
   const [privacyLoading, setPrivacyLoading] = useState(false)
   const [privacyError, setPrivacyError] = useState('')
   const [serviceOnline, setServiceOnline] = useState(false)
@@ -608,6 +762,9 @@ function MainApp() {
   const [searchQuery, setSearchQuery] = useState('')
   const [searchSubmittedQuery, setSearchSubmittedQuery] = useState('')
   const [searchResults, setSearchResults] = useState<RecallXSearchResult[]>([])
+  const [searchAlternatives, setSearchAlternatives] = useState<string[]>([])
+  const [memoryRecommendedFiles, setMemoryRecommendedFiles] = useState<RecallXExploreFile[]>([])
+  const [memoryRecommendedProjects, setMemoryRecommendedProjects] = useState<RecallXProject[]>([])
   const [searchHasRun, setSearchHasRun] = useState(false)
   const [searchIntent, setSearchIntent] = useState<string[]>([])
   const [selectedFileIds, setSelectedFileIds] = useState<number[]>([])
@@ -623,7 +780,9 @@ function MainApp() {
   const [answerStatus, setAnswerStatus] = useState<RecallXAnswerStatus>({ status: 'ollama_missing', model_name: 'qwen2.5:1.5b-instruct', ollama_running: false, model_installed: false })
   const [answer, setAnswer] = useState<RecallXAnswer | null>(null)
   const [answerLoading, setAnswerLoading] = useState(false)
-  const [askHistory, setAskHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-ask-history') || '[]'); return Array.isArray(value) ? value.filter((turn): turn is { role: 'user' | 'assistant'; content: string } => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8) : [] } catch { return [] } })
+  const [askSessions, setAskSessions] = useState<RecallXChatSession[]>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-ask-sessions') || '[]'); return Array.isArray(value) ? value.filter((item): item is RecallXChatSession => item && typeof item.id === 'string' && typeof item.title === 'string' && Array.isArray(item.history)).slice(0, 50) : [] } catch { return [] } })
+  const [activeAskSessionId, setActiveAskSessionId] = useState(() => localStorage.getItem('recallx-active-ask-session') || '')
+  const [askHistory, setAskHistory] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>(() => { try { const value: unknown = JSON.parse(localStorage.getItem('recallx-ask-history') || '[]'); return Array.isArray(value) ? value.filter((turn): turn is { role: 'user' | 'assistant'; content: string } => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-100) : [] } catch { return [] } })
   const [imagePreview, setImagePreview] = useState<{ result: RecallXSearchResult; url: string } | null>(null)
   const [filePreview, setFilePreview] = useState<{ result: RecallXSearchResult; preview: RecallXFilePreview } | null>(null)
   const [similarResults, setSimilarResults] = useState<RecallXSearchResult[]>([])
@@ -645,6 +804,37 @@ function MainApp() {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light'
     localStorage.setItem('recallx-theme', dark ? 'dark' : 'light')
   }, [dark])
+
+  useEffect(() => {
+    const active = askSessions.find(session => session.id === activeAskSessionId) || askSessions[0]
+    if (active) {
+      setActiveAskSessionId(active.id)
+      setAskHistory(active.history.slice(-100))
+    } else if (askHistory.length) {
+      const id = `chat-${Date.now()}`
+      const migrated: RecallXChatSession = { id, title: askHistory.find(turn => turn.role === 'user')?.content.slice(0, 60) || 'Previous conversation', history: askHistory, updated_at: new Date().toISOString() }
+      setAskSessions([migrated])
+      setActiveAskSessionId(id)
+      localStorage.setItem('recallx-ask-sessions', JSON.stringify([migrated]))
+      localStorage.setItem('recallx-active-ask-session', id)
+    }
+  }, [])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('recallx-ask-sessions', JSON.stringify(askSessions.slice(0, 50)))
+      localStorage.setItem('recallx-active-ask-session', activeAskSessionId)
+    } catch {}
+  }, [askSessions, activeAskSessionId])
+
+  useEffect(() => {
+    const palette: Record<string, [string, string]> = { violet: ['#8b5cf6', '#a982ff'], cyan: ['#0891b2', '#22d3ee'], emerald: ['#059669', '#34d399'], rose: ['#e11d48', '#fb7185'], amber: ['#d97706', '#fbbf24'] }
+    const [brand, hover] = palette[accentColor] || palette.violet
+    document.documentElement.style.setProperty('--brand', brand)
+    document.documentElement.style.setProperty('--brand-hover', hover)
+    document.documentElement.style.setProperty('--leaf-ink', hover)
+    localStorage.setItem('recallx-accent', accentColor)
+  }, [accentColor])
 
   useEffect(() => {
     const onShortcut = (event: globalThis.KeyboardEvent) => {
@@ -793,6 +983,40 @@ function MainApp() {
     return () => { active = false; window.clearTimeout(timer) }
   }, [ollamaPull?.job_id])
 
+  useEffect(() => {
+    if (!visualJob?.job_id || !['queued', 'downloading', 'indexing', 'cancelling'].includes(visualJob.status) || !window.recallx) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const status = await window.recallx!.getVisualIndexJob(visualJob.job_id)
+        if (!active) return
+        setVisualJob(status)
+        if (['complete', 'failed', 'cancelled'].includes(status.status)) void loadPrivacyReport()
+        else timer = window.setTimeout(poll, 900)
+      } catch (reason) { if (active) setPrivacyError(reason instanceof Error ? reason.message : 'Image indexing status is unavailable.') }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [visualJob?.job_id, visualJob?.status])
+
+  useEffect(() => {
+    if (!transcriptionJob?.job_id || !['queued', 'downloading', 'indexing', 'cancelling'].includes(transcriptionJob.status) || !window.recallx) return
+    let active = true
+    let timer = 0
+    const poll = async () => {
+      try {
+        const status = await window.recallx!.getTranscriptionIndexJob(transcriptionJob.job_id)
+        if (!active) return
+        setTranscriptionJob(status)
+        if (['complete', 'failed', 'cancelled'].includes(status.status)) void loadPrivacyReport()
+        else timer = window.setTimeout(poll, 1100)
+      } catch (reason) { if (active) setPrivacyError(reason instanceof Error ? reason.message : 'Transcription status is unavailable.') }
+    }
+    void poll()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [transcriptionJob?.job_id, transcriptionJob?.status])
+
   const selectedFolder = folders.find(folder => folder.folderId === activeFolderId)
   const scanRunning = Boolean(scan && ['queued', 'scanning', 'cancelling'].includes(scan.status))
   const timelineGroups = useMemo(() => {
@@ -844,14 +1068,14 @@ function MainApp() {
   }
 
   async function clearLocalHistory() {
-    try { if (await window.recallx?.clearPrivacyHistory()) { setSearchHistory([]); setAskHistory([]); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-quick-searches'); await loadPrivacyReport() } }
+    try { if (await window.recallx?.clearPrivacyHistory()) { setSearchHistory([]); setAskHistory([]); setAskSessions([]); setActiveAskSessionId(''); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-ask-sessions'); localStorage.removeItem('recallx-active-ask-session'); localStorage.removeItem('recallx-quick-searches'); await loadPrivacyReport() } }
     catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Local history could not be cleared.') }
   }
 
   async function resetLocalLibrary() {
     const bridge = window.recallx
     if (!bridge) return
-    try { if (await bridge.resetPrivacyData()) { setFolders([]); setAnnotations([]); setCollections([]); setSearchHistory([]); setSearchResults([]); setTimelineFiles([]); setAnswer(null); setAskHistory([]); setPrivacyReport(null); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-quick-searches'); localStorage.removeItem('recallx-quick-files'); await loadPrivacyReport(); void bridge.getSemanticStatus().then(setSemanticStatus) } }
+    try { if (await bridge.resetPrivacyData()) { setFolders([]); setAnnotations([]); setCollections([]); setSearchHistory([]); setSearchResults([]); setTimelineFiles([]); setAnswer(null); setAskHistory([]); setAskSessions([]); setActiveAskSessionId(''); setPrivacyReport(null); localStorage.removeItem('recallx-ask-history'); localStorage.removeItem('recallx-ask-sessions'); localStorage.removeItem('recallx-active-ask-session'); localStorage.removeItem('recallx-quick-searches'); localStorage.removeItem('recallx-quick-files'); await loadPrivacyReport(); void bridge.getSemanticStatus().then(setSemanticStatus) } }
     catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The RecallX library could not be reset.') }
   }
 
@@ -901,6 +1125,19 @@ function MainApp() {
     } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The Ollama model could not be downloaded.') }
   }
 
+  async function startVisualIndex() {
+    try { const started = await window.recallx?.startVisualIndex(); if (started) setVisualJob({ job_id: started.job_id, status: 'queued', phase: 'Waiting to index images', indexed_files: 0, total_files: 0, failed_files: 0, downloaded_bytes: 0, total_bytes: 0 }) }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Image search could not start.') }
+  }
+  async function cancelVisualIndex() { try { if (visualJob && window.recallx) setVisualJob(await window.recallx.cancelVisualIndex(visualJob.job_id)) } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Image indexing could not be cancelled.') } }
+  async function removeVisualModel() { try { if (await window.recallx?.removeVisualModel()) { setVisualJob(null); await loadPrivacyReport() } } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'The local image models could not be removed.') } }
+  async function startTranscriptionIndex() {
+    try { const started = await window.recallx?.startTranscriptionIndex(); if (started) setTranscriptionJob({ job_id: started.job_id, status: 'queued', phase: 'Waiting to transcribe media', indexed_files: 0, total_files: 0, failed_files: 0, downloaded_bytes: 0, total_bytes: 0 }) }
+    catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Local transcription could not start.') }
+  }
+  async function cancelTranscriptionIndex() { try { if (transcriptionJob && window.recallx) setTranscriptionJob(await window.recallx.cancelTranscriptionIndex(transcriptionJob.job_id)) } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Transcription could not be cancelled.') } }
+  async function removeTranscriptionModel() { try { if (await window.recallx?.removeTranscriptionModel()) { setTranscriptionJob(null); await loadPrivacyReport() } } catch (reason) { setPrivacyError(reason instanceof Error ? reason.message : 'Local transcripts could not be removed.') } }
+
   async function removeLocalOllamaModel(modelName: string) {
     try {
       if (await window.recallx?.removeOllamaModel(modelName)) {
@@ -929,6 +1166,14 @@ function MainApp() {
     catch (reason) { setError(reason instanceof Error ? reason.message : 'That file could not be opened.') }
   }
 
+  async function reopenActivitySession(fileIds: number[]) {
+    const ids = [...new Set(fileIds)].slice(0, 40)
+    if (!window.recallx || !ids.length || !window.confirm(`Open ${ids.length} indexed files from this activity period?`)) return
+    for (const id of ids) {
+      try { await window.recallx.openFile(id) } catch { /* Continue so one missing item does not block the rest of the session. */ }
+    }
+  }
+
   async function updateAnnotation(fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) {
     if (!window.recallx) return
     try { const saved = await window.recallx.setFileAnnotation(fileId, annotation); setAnnotations(current => [...current.filter(item => item.file_id !== fileId), saved]); if (page === 'discover') await loadDiscover(discoverTab) }
@@ -940,10 +1185,15 @@ function MainApp() {
     void updateAnnotation(fileId, { pinned: !previous?.pinned, tags: previous?.tags || [], note: previous?.note || '' })
   }
 
-  async function moveToTrash(fileId: number) {
-    if (!window.recallx) return
-    try { const moved = await window.recallx.moveToTrash(fileId); if (moved) { await loadDiscover(discoverTab); if (searchHasRun) await runSearch(searchSubmittedQuery, searchFilters, searchMode) } }
-    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file could not be moved to the Recycle Bin.') }
+  async function moveToTrash(fileId: number): Promise<RecallXCleanupRecord | false> {
+    if (!window.recallx) return false
+    try { const moved = await window.recallx.moveToTrash(fileId); if (moved) { await loadDiscover(discoverTab); if (searchHasRun) await runSearch(searchSubmittedQuery, searchFilters, searchMode) }; return moved }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The file could not be moved to the Recycle Bin.'); return false }
+  }
+
+  async function openRecycleBin() {
+    try { if (!await window.recallx?.openRecycleBin()) setError('Opening the Recycle Bin is available in the Windows desktop app.') }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'The Recycle Bin could not be opened.') }
   }
 
   function searchScreenshots() {
@@ -1035,6 +1285,8 @@ function MainApp() {
       parsed.intent.push(`Folder: ${folderClause.folder.name}`)
     }
     const query = parsed.query
+    const requestedMode = parsed.memoryQuery && semanticStatus.status === 'ready' ? 'semantic' : searchMode
+    if (parsed.memoryQuery && semanticStatus.status !== 'ready') parsed.intent.push('Build meaning search for stronger approximate-memory matches')
     const nextFilters = { ...searchFilters, ...parsed.filters }
     setPage('search')
     setShowSearchSuggestions(false)
@@ -1043,6 +1295,9 @@ function MainApp() {
     setSearchSubmittedQuery(query)
     setSearchFilters(nextFilters)
     setSearchIntent(parsed.intent)
+    setSearchAlternatives([])
+    setMemoryRecommendedFiles([])
+    setMemoryRecommendedProjects([])
     setSearchHasRun(true)
     setAnswer(null)
     if (!query && !parsed.intent.length && !nextFilters.fileIds?.length) {
@@ -1055,7 +1310,26 @@ function MainApp() {
     }
     void window.recallx.recordSearchHistory(rawQuery).then(setSearchHistory).catch(() => {})
     setSearchLoading(true)
-    try { setSearchResults(await runSearch(query, nextFilters, query ? searchMode : 'keyword')) }
+    try {
+      if (requestedMode !== searchMode) setSearchMode(requestedMode)
+      const results = await runSearch(query, nextFilters, query ? requestedMode : 'keyword')
+      setSearchResults(results)
+      if (!results.length) {
+        const term = rawQuery.match(/[\p{L}\p{N}_]+$/u)?.[0] || ''
+        try {
+          const suggestions = await window.recallx.getSearchSuggestions(rawQuery)
+          setSearchAlternatives([...new Set(suggestions.filter(item => item.toLocaleLowerCase() !== term.toLocaleLowerCase()).map(item => rawQuery.slice(0, rawQuery.length - term.length) + item))].slice(0, 4))
+        } catch { setSearchAlternatives([]) }
+        void Promise.all([window.recallx.discover('rediscovery'), window.recallx.discover('projects')]).then(([rediscovery, projects]) => {
+          const queryTerms = rawQuery.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || []
+          const candidates = [...((rediscovery as RecallXRediscoveryData).weekly || []), ...((rediscovery as RecallXRediscoveryData).forgotten || [])]
+          const rankedFiles = candidates.map(file => ({ file, score: queryTerms.filter(word => `${file.name} ${file.relative_path} ${file.folder_name}`.toLocaleLowerCase().includes(word)).length })).filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 3).map(item => item.file)
+          const rankedProjects = (projects as RecallXProject[]).map(project => ({ project, score: queryTerms.filter(word => `${project.name} ${project.summary} ${project.topics.join(' ')}`.toLocaleLowerCase().includes(word)).length })).filter(item => item.score > 0).sort((a, b) => b.score - a.score).slice(0, 3).map(item => item.project)
+          setMemoryRecommendedFiles(rankedFiles)
+          setMemoryRecommendedProjects(rankedProjects)
+        }).catch(() => { setMemoryRecommendedFiles([]); setMemoryRecommendedProjects([]) })
+      }
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Search could not reach the local index.') }
     finally { setSearchLoading(false) }
   }
@@ -1084,7 +1358,7 @@ function MainApp() {
   async function updateSearchFilters(next: RecallXSearchFilters) {
     setSearchFilters(next)
     if (!searchHasRun || !window.recallx) return
-    if (!searchSubmittedQuery.trim() && !next.folderId && !next.category && !next.modifiedAfter && !next.modifiedBefore && next.minSizeBytes == null && next.maxSizeBytes == null && !next.extension && !next.fileIds?.length) {
+    if (!searchSubmittedQuery.trim() && !next.folderId && !next.category && !next.modifiedAfter && !next.modifiedBefore && next.minSizeBytes == null && next.maxSizeBytes == null && !next.extension && !next.dominantColor && !next.fileIds?.length) {
       setSearchResults([])
       setSearchHasRun(false)
       return
@@ -1098,10 +1372,10 @@ function MainApp() {
 
   async function runSearch(query: string, filters: RecallXSearchFilters, mode: 'keyword' | 'semantic' | 'hybrid' = searchMode) {
     if (!window.recallx) throw new Error('Search is available in the RecallX desktop app.')
-    if (!query.trim()) return window.recallx.searchFiles('', filters)
-    if (mode === 'semantic') return window.recallx.semanticSearch(query, filters)
-    if (mode === 'hybrid' && semanticStatus.status === 'ready') return window.recallx.hybridSearch(query, filters)
-    return window.recallx.searchFiles(query, filters)
+    return !query.trim() ? await window.recallx.searchFiles('', filters)
+      : mode === 'semantic' ? await window.recallx.semanticSearch(query, filters)
+        : mode === 'hybrid' && semanticStatus.status === 'ready' ? await window.recallx.hybridSearch(query, filters)
+          : await window.recallx.searchFiles(query, filters)
   }
 
   async function loadTimeline(filters = timelineFilters, append = false) {
@@ -1122,7 +1396,7 @@ function MainApp() {
     event.preventDefault()
     if (!window.recallx || !searchSubmittedQuery.trim()) return
     try {
-      const created = await window.recallx.createCollection({ name: collectionName.trim(), query: searchSubmittedQuery, folderId: searchFilters.folderId, category: searchFilters.category, sort: searchFilters.sort, filters: { modifiedAfter: searchFilters.modifiedAfter, modifiedBefore: searchFilters.modifiedBefore, minSizeBytes: searchFilters.minSizeBytes, maxSizeBytes: searchFilters.maxSizeBytes, extension: searchFilters.extension } })
+      const created = await window.recallx.createCollection({ name: collectionName.trim(), query: searchSubmittedQuery, folderId: searchFilters.folderId, category: searchFilters.category, sort: searchFilters.sort, filters: { modifiedAfter: searchFilters.modifiedAfter, modifiedBefore: searchFilters.modifiedBefore, minSizeBytes: searchFilters.minSizeBytes, maxSizeBytes: searchFilters.maxSizeBytes, extension: searchFilters.extension, dominantColor: searchFilters.dominantColor } })
       setCollections(current => [created, ...current])
       setCollectionName('')
       setShowCollectionForm(false)
@@ -1152,6 +1426,23 @@ function MainApp() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'This collection could not be removed.') }
   }
 
+  function startNewAskSession() {
+    const id = `chat-${Date.now()}`
+    const session: RecallXChatSession = { id, title: 'New conversation', history: [], updated_at: new Date().toISOString() }
+    setAskSessions(current => [session, ...current].slice(0, 50))
+    setActiveAskSessionId(id)
+    setAskHistory([])
+    setAnswer(null)
+  }
+
+  function switchAskSession(id: string) {
+    const session = askSessions.find(item => item.id === id)
+    if (!session) return
+    setActiveAskSessionId(id)
+    setAskHistory(session.history.slice(-100))
+    setAnswer(null)
+  }
+
   async function askLocalModel() {
     const rawQuery = searchQuery.trim() || searchSubmittedQuery.trim()
     const parsed = parseNaturalSearch(rawQuery)
@@ -1175,7 +1466,15 @@ function MainApp() {
       const [nextAnswer, nextResults] = await Promise.all([window.recallx.answerQuestion(query, answerFilters, askHistory), runSearch(query, answerFilters, searchMode)])
       setAnswer(nextAnswer)
       setSearchResults(nextResults)
-      setAskHistory(previous => { const next = [...previous, userTurn, { role: 'assistant' as const, content: nextAnswer.answer }].slice(-8); try { localStorage.setItem('recallx-ask-history', JSON.stringify(next)) } catch {}; return next })
+      const nextHistory = [...askHistory, userTurn, { role: 'assistant' as const, content: nextAnswer.answer }].slice(-100)
+      const id = activeAskSessionId || `chat-${Date.now()}`
+      const existing = askSessions.find(session => session.id === id)
+      const session: RecallXChatSession = { id, title: existing?.title && existing.title !== 'New conversation' ? existing.title : userTurn.content.slice(0, 60), history: nextHistory, updated_at: new Date().toISOString() }
+      const nextSessions = [session, ...askSessions.filter(item => item.id !== id)].slice(0, 50)
+      setAskHistory(nextHistory)
+      setActiveAskSessionId(id)
+      setAskSessions(nextSessions)
+      try { localStorage.setItem('recallx-ask-history', JSON.stringify(nextHistory)); localStorage.setItem('recallx-ask-sessions', JSON.stringify(nextSessions)) } catch {}
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The local model could not answer this question.') }
     finally { stopAnswerStream(); setAnswerLoading(false); setSearchLoading(false) }
@@ -1225,6 +1524,15 @@ function MainApp() {
     }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The image preview could not be opened.') }
     finally { setPreviewingFileId(0) }
+  }
+
+  async function openAnswerSource(source: RecallXAnswerSource) {
+    if (!window.recallx) return
+    const existing = searchResults.find(result => result.file_id === source.file_id)
+    const extension = source.name.split('.').pop()?.toUpperCase() || ''
+    const result: RecallXSearchResult = existing || { file_id: source.file_id, folder_id: '', folder_name: source.folder_name, name: source.name, relative_path: source.relative_path, extension, category: 'Document', size_bytes: 0, modified_at: '', snippet: source.snippet, ocr_lines: [], source_references: source.source_references || [] }
+    try { const preview = await window.recallx.getFilePreview(source.file_id); setFilePreview({ result, preview }) }
+    catch { await openDiscoveredFile(source.file_id) }
   }
 
   async function rateSearchResult(fileId: number, rating: -1 | 1) {
@@ -1293,7 +1601,7 @@ function MainApp() {
         {page === 'home' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">A CLEARER WAY TO FIND YOUR FILES</p><h1>Welcome to RecallX</h1><p className="intro-copy">Add a folder, then search the words and ideas inside your files.</p></div><span className="phase-chip"><span /> LOCAL DISCOVERY · YOUR LIBRARY</span></section>
           <section className="welcome-hero"><div className="hero-copy"><span className="step-label"><span className="step-dot">1</span> YOUR FIRST STEP</span><h2>Choose a folder<br />to get started.</h2><p>Pick a folder you use often, like Documents, Downloads, or a class project. You can add more later.</p><button className="primary-button" onClick={chooseFolder} disabled={busy || scanRunning || semanticStatus.status === 'indexing'}><Plus size={18} />{busy ? 'Opening folder picker…' : 'Choose a folder'}<ArrowRight size={16} /></button><span className="button-caption"><ShieldCheck size={15} /> Nothing is moved or uploaded.</span></div><MemoryIllustration /><div className="hero-privacy"><LockKeyhole size={15} /><strong>Private by design</strong><span>Searchable text is extracted and stored locally.</span></div></section>
-          <section className="dashboard-shortcuts"><div className="section-heading"><div><p className="section-kicker">YOUR RECALLX DASHBOARD</p><h2>Your library at a glance</h2><p className="section-description">Pick up where you left off or revisit a useful corner of your library.</p></div></div><div className="dashboard-grid"><article><span className="dashboard-number">{folders.length}</span><strong>Watched folders</strong><small>Chosen by you · stored locally</small><button onClick={() => setPage('folders')}>Manage folders<ArrowRight size={13} /></button></article><article><span className="dashboard-number">{annotations.filter(item => item.pinned).length}</span><strong>Pinned memories</strong><small>Notes and tags you saved</small><button onClick={() => { setDiscoverTab('favorites'); setPage('discover') }}>Open pinned<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><Sparkles size={22} /></span><strong>Rediscover something</strong><small>Reconnect older files with today’s work</small><button onClick={() => { setDiscoverTab('rediscovery'); setPage('discover') }}>Rediscover<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><HardDrive size={22} /></span><strong>Make room</strong><small>Review large files and duplicates</small><button onClick={() => { setDiscoverTab('declutter'); setPage('discover') }}>Review storage<ArrowRight size={13} /></button></article></div></section>
+          <section className="dashboard-shortcuts"><div className="section-heading"><div><p className="section-kicker">YOUR RECALLX DASHBOARD</p><h2>Your library at a glance</h2><p className="section-description">Pick up where you left off or revisit a useful corner of your library.</p></div></div><div className="dashboard-grid"><article><span className="dashboard-number">{folders.length}</span><strong>Watched folders</strong><small>Chosen by you · stored locally</small><button onClick={() => setPage('folders')}>Manage folders<ArrowRight size={13} /></button></article><article><span className="dashboard-number">{annotations.filter(item => item.pinned).length}</span><strong>Pinned memories</strong><small>Notes and tags you saved</small><button onClick={() => { setDiscoverTab('favorites'); setPage('discover') }}>Open pinned<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><Sparkles size={22} /></span><strong>Rediscover something</strong><small>Reconnect older files with today’s work</small><button onClick={() => { setDiscoverTab('rediscovery'); setPage('discover') }}>Rediscover<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><HardDrive size={22} /></span><strong>Make room</strong><small>Review large files and duplicates</small><button onClick={() => { setDiscoverTab('declutter'); setPage('discover') }}>Review storage<ArrowRight size={13} /></button></article><article><span className="dashboard-number"><Sparkles size={22} /></span><strong>Try sample library</strong><small>Search four fictional files in a guided sandbox</small><button onClick={() => setShowSampleLibrary(true)}>Explore sample files<ArrowRight size={13} /></button></article></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           {!serviceOnline && <section className="setup-note"><div className="setup-note-icon"><HardDrive size={18} /></div><div><strong>One small setup step</strong><p>Start the local scanner once before adding a folder. It runs only on this computer.</p><code>cd backend&nbsp; · &nbsp;uvicorn recallx_api.main:app --host 127.0.0.1 --port 8765</code></div></section>}
           <section className="steps-section"><div className="section-heading"><div><p className="section-kicker">SIMPLE BY DESIGN</p><h2>Here’s how RecallX works</h2><p className="section-description">No setup wizard, no cloud account. Just three small steps.</p></div></div><div className="steps-grid">
@@ -1305,7 +1613,8 @@ function MainApp() {
         </> : page === 'search' ? <>
           <section className="intro-block search-intro"><div><p className="page-eyebrow">FIND ANYTHING. EVEN WHAT YOU FORGOT.</p><h1>Search your memory</h1><p className="intro-copy">Search names, folders, document text, and words recognized in screenshots.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <div className="search-composer" onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setShowSearchSuggestions(false) }}>
-            <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" role="combobox" aria-autocomplete="list" aria-expanded={showSearchSuggestions && searchOptions.length > 0} aria-controls="search-suggestion-list" aria-activedescendant={activeSearchOption >= 0 ? searchOptions[activeSearchOption]?.id : undefined} onFocus={() => setShowSearchSuggestions(true)} onKeyDown={handleSearchInputKeyDown} value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSuggestions([]); setShowSearchSuggestions(true); setActiveSearchOption(-1); setSearchSubmittedQuery(''); setSearchHasRun(false); setSearchIntent([]); setSearchResults([]); setAnswer(null) }} placeholder="Try “invoices from last month” or “PDF files over 5 MB”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+            <form className="library-search" onSubmit={submitSearch}><label htmlFor="library-search-input"><Search size={19} /><input id="library-search-input" role="combobox" aria-autocomplete="list" aria-expanded={showSearchSuggestions && searchOptions.length > 0} aria-controls="search-suggestion-list" aria-activedescendant={activeSearchOption >= 0 ? searchOptions[activeSearchOption]?.id : undefined} onFocus={() => setShowSearchSuggestions(true)} onKeyDown={handleSearchInputKeyDown} value={searchQuery} onChange={event => { setSearchQuery(event.target.value); setSearchSuggestions([]); setShowSearchSuggestions(true); setActiveSearchOption(-1); setSearchSubmittedQuery(''); setSearchHasRun(false); setSearchIntent([]); setSearchResults([]); setSearchAlternatives([]); setAnswer(null) }} placeholder="Try “invoices from last month”, “I remember a blue screenshot”, or “PDF files over 5 MB”…" autoComplete="off" /></label><button className="primary-button" type="submit" disabled={searchLoading || answerLoading || !searchQuery.trim()}>{searchLoading ? 'Searching…' : 'Search'}<ArrowRight size={16} /></button><button className="answer-button" type="button" onClick={() => void askLocalModel()} disabled={answerLoading || answerStatus.status !== 'ready' || !searchQuery.trim()}><Sparkles size={15} />{answerLoading ? 'Answering…' : 'Ask my files'}</button></form>
+            {searchQuery.trim() && <div className="ask-session-controls"><span><LockKeyhole size={13} /> Private chat history · saved on this device</span><select aria-label="Choose an Ask Your Files conversation" value={activeAskSessionId} onChange={event => switchAskSession(event.target.value)}><option value="">New conversation</option>{askSessions.map(session => <option key={session.id} value={session.id}>{session.title}</option>)}</select><button className="collection-open" onClick={startNewAskSession}><Plus size={13} /> New chat</button></div>}
             {showSearchSuggestions && searchOptions.length > 0 && <div className="search-suggestion-panel" id="search-suggestion-list" role="listbox" aria-label="Search suggestions and recent searches">
               {searchSuggestions.length > 0 && <div className="search-suggestion-group"><span className="search-suggestion-heading">SUGGESTED TERMS</span>{searchSuggestions.map(term => { const optionIndex = searchOptions.findIndex(option => option.id === `suggestion-${term}`); const value = searchQuery.slice(0, searchQuery.length - searchPrefix.length) + term; return <button id={`suggestion-${term}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" key={term} onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(value)}><Search size={14} /><span>{value}</span><small>Search</small></button> })}</div>}
               {searchHistory.length > 0 && <div className="search-suggestion-group"><div className="search-suggestion-history-heading"><span className="search-suggestion-heading">RECENT SEARCHES · STORED ON THIS DEVICE</span><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => void clearSearchHistory()}>Clear</button></div>{searchHistory.map(item => { const optionIndex = searchOptions.findIndex(option => option.id === `history-${item.id}`); return <div className="search-history-option-row" key={item.id}><button id={`history-${item.id}`} role="option" aria-selected={activeSearchOption === optionIndex} className="search-suggestion-option" onMouseDown={event => event.preventDefault()} onClick={() => void executeSearch(item.query)}><History size={14} /><span>{item.query}</span><small>{formatDate(item.searched_at)}</small></button><button type="button" className="search-history-remove" title="Remove this search" aria-label={`Remove ${item.query} from search history`} onMouseDown={event => event.preventDefault()} onClick={() => void deleteSearchHistoryItem(item.id)}><X size={13} /></button></div> })}</div>}
@@ -1330,15 +1639,21 @@ function MainApp() {
               <label><span>Minimum size · MB</span><input type="number" min="0" step="0.1" value={searchFilters.minSizeBytes == null ? '' : (searchFilters.minSizeBytes / 1024 ** 2).toFixed(1)} onChange={event => void updateSearchFilters({ ...searchFilters, minSizeBytes: event.target.value === '' ? undefined : Math.round(Number(event.target.value) * 1024 ** 2) })} /></label>
               <label><span>Maximum size · MB</span><input type="number" min="0" step="0.1" value={searchFilters.maxSizeBytes == null ? '' : (searchFilters.maxSizeBytes / 1024 ** 2).toFixed(1)} onChange={event => void updateSearchFilters({ ...searchFilters, maxSizeBytes: event.target.value === '' ? undefined : Math.round(Number(event.target.value) * 1024 ** 2) })} /></label>
               <label><span>Extension</span><input type="text" maxLength={12} value={searchFilters.extension || ''} onChange={event => void updateSearchFilters({ ...searchFilters, extension: event.target.value.replace(/^\./, '').toUpperCase() || undefined })} placeholder="e.g. PDF" /></label>
+              <label><span>Remembered image color</span><select value={searchFilters.dominantColor || ''} onChange={event => void updateSearchFilters({ ...searchFilters, dominantColor: (event.target.value || undefined) as RecallXSearchFilters['dominantColor'], category: event.target.value ? 'Image' : searchFilters.category })}><option value="">Any color</option>{['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'pink', 'black', 'white', 'gray'].map(color => <option value={color} key={color}>{color[0].toUpperCase() + color.slice(1)}</option>)}</select></label>
             </div>
             {searchFilters.fileIds?.length ? <div className="selected-file-filter"><span>Searching within {searchFilters.fileIds.length} selected {searchFilters.fileIds.length === 1 ? 'file' : 'files'}.</span><button type="button" onClick={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })}>Remove file limit</button></div> : null}
           </section>}
           {searchIntent.length > 0 && <div className="search-intent-note"><Sparkles size={14} /><span>Understood as: {searchIntent.join(' · ')}</span></div>}
           {searchSubmittedQuery && !searchFilters.fileIds?.length && <section className="save-collection-row">{showCollectionForm ? <form className="save-collection-form" onSubmit={saveSmartCollection}><label htmlFor="collection-name">Save this search as a collection</label><div><input id="collection-name" autoFocus maxLength={60} value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="e.g. Research papers" required /><button className="collection-open" type="submit" disabled={!collectionName.trim()}><Bookmark size={14} /> Save collection</button><button className="collection-delete" type="button" onClick={() => setShowCollectionForm(false)} aria-label="Cancel saving collection"><X size={16} /></button></div></form> : <button className="save-collection-trigger" onClick={() => setShowCollectionForm(true)}><Bookmark size={15} /> Save these filters as a collection</button>}</section>}
-          <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} history={askHistory.slice(0, -2)} onOpenFile={openDiscoveredFile} />
+          {searchQuery.trim() && answerStatus.status !== 'ready' && <section className="answer-setup-callout"><div><strong>Set up private answers</strong><span>Install and start Ollama, then download the local answer model. Your files and conversations stay on this device.</span></div><button className="collection-open" onClick={() => setPage('privacy')}>Open local AI setup<ArrowRight size={14} /></button></section>}
+          {searchQuery.trim() && <div className="answer-scope-pill"><LockKeyhole size={13} /> Answer scope: {searchFilters.fileIds?.length ? `${searchFilters.fileIds.length} selected files` : searchFilters.folderId ? `folder ${folders.find(folder => folder.folderId === searchFilters.folderId)?.name || ''}` : 'all indexed folders'}{searchFilters.category ? ` · ${searchFilters.category}` : ''}</div>}
+          <AnswerPanel answer={answer} loading={answerLoading} query={searchSubmittedQuery} history={askHistory.slice(0, -2)} onOpenSource={openAnswerSource} />
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
           <SearchResults results={searchResults} loading={searchLoading} query={searchSubmittedQuery} hasSearched={searchHasRun} onPreview={result => void openFilePreview(result)} onFeedback={(fileId, rating) => void rateSearchResult(fileId, rating)} previewingFileId={previewingFileId} selectedFileIds={selectedFileIds} onToggleSelection={fileId => setSelectedFileIds(current => current.includes(fileId) ? current.filter(id => id !== fileId) : [...current, fileId].slice(-100))} onSelectAll={fileIds => setSelectedFileIds(fileIds)} onSearchWithinSelected={() => { if (selectedFileIds.length) void updateSearchFilters({ ...searchFilters, fileIds: selectedFileIds }) }} isLimited={Boolean(searchFilters.fileIds?.length)} onClearFileLimit={() => void updateSearchFilters({ ...searchFilters, fileIds: undefined })} favoriteIds={annotations.filter(item => item.pinned).map(item => item.file_id)} onToggleFavorite={toggleFavorite} viewMode={resultView} onViewMode={setResultView} />
-        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} annotations={annotations} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onSearchScreenshots={searchScreenshots} onTrash={fileId => void moveToTrash(fileId)} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'privacy' ? <PrivacyCenter report={privacyReport} models={privacyModels} plugins={plugins} ollamaPull={ollamaPull} loading={privacyLoading} error={privacyError} onRefresh={() => void loadPrivacyReport()} onMore={() => void loadPrivacyReport((privacyReport?.offset || 0) + (privacyReport?.files.length || 0), true)} onForgetFile={(id, name) => void forgetIndexedFile(id, name)} onRemoveFolder={(id, name) => void removeIndexedFolder(id, name)} onClearHistory={() => void clearLocalHistory()} onReset={() => void resetLocalLibrary()} onBackup={() => void backupLocalLibrary()} onRestore={() => void restoreLocalLibrary()} onActivitySettings={(enabled, retention) => void saveActivityPrivacy(enabled, retention)} onRuntimeSettings={(offline, mode) => void saveRuntimePrivacy(offline, mode)} onDiagnostics={() => void exportPrivacyDiagnostics()} onInstallPlugin={() => void installLocalPlugin()} onRemovePlugin={plugin => void removeLocalPlugin(plugin)} onRunPluginAction={(plugin, action) => void runLocalPluginAction(plugin, action)} onPullOllama={() => void pullLocalOllamaModel()} onRemoveOllama={name => void removeLocalOllamaModel(name)} onClearModel={() => void clearLocalModel()} /> : page === 'timeline' ? <>
+          {searchHasRun && !searchLoading && !searchResults.length && searchAlternatives.length > 0 && <section className="memory-alternative-panel"><strong>Try a nearby term</strong><div>{searchAlternatives.map(alternative => <button className="collection-open" key={alternative} onClick={() => void executeSearch(alternative)}><Search size={13} />{alternative}</button>)}</div></section>}
+          {searchHasRun && !searchLoading && !searchResults.length && (memoryRecommendedFiles.length > 0 || memoryRecommendedProjects.length > 0) && <section className="memory-alternative-panel"><strong>Related memories from your library</strong><div>{memoryRecommendedFiles.map(file => <button className="collection-open" key={file.file_id} onClick={() => void openDiscoveredFile(file.file_id)}><FileText size={13} />{file.name}</button>)}{memoryRecommendedProjects.map(project => <button className="collection-open" key={project.id} onClick={() => { setDiscoverTab('projects'); setPage('discover'); void loadDiscover('projects') }}><FolderOpen size={13} />Project: {project.name}</button>)}</div></section>}
+          {searchHasRun && !searchLoading && !searchResults.length && searchFilters.dominantColor && <p className="search-color-note">Color search uses local image analysis. Re-scan your image folders to index color details for images already in your library.</p>}
+        </> : page === 'discover' ? <DiscoverWorkspace tab={discoverTab} payload={discoverPayload} loading={discoverLoading} error={discoverError} annotations={annotations} onTab={setDiscoverTab} onRefresh={() => void loadDiscover()} onOpenFile={fileId => void openDiscoveredFile(fileId)} onReopenSession={fileIds => void reopenActivitySession(fileIds)} onSearchScreenshots={searchScreenshots} onTrash={fileId => moveToTrash(fileId)} onOpenRecycleBin={() => void openRecycleBin()} onAnnotate={(fileId, annotation) => void updateAnnotation(fileId, annotation)} /> : page === 'privacy' ? <PrivacyCenter report={privacyReport} models={privacyModels} plugins={plugins} ollamaPull={ollamaPull} visualJob={visualJob} transcriptionJob={transcriptionJob} loading={privacyLoading} error={privacyError} onRefresh={() => void loadPrivacyReport()} onMore={() => void loadPrivacyReport((privacyReport?.offset || 0) + (privacyReport?.files.length || 0), true)} onForgetFile={(id, name) => void forgetIndexedFile(id, name)} onRemoveFolder={(id, name) => void removeIndexedFolder(id, name)} onClearHistory={() => void clearLocalHistory()} onReset={() => void resetLocalLibrary()} onBackup={() => void backupLocalLibrary()} onRestore={() => void restoreLocalLibrary()} onActivitySettings={(enabled, retention) => void saveActivityPrivacy(enabled, retention)} onRuntimeSettings={(offline, mode) => void saveRuntimePrivacy(offline, mode)} onDiagnostics={() => void exportPrivacyDiagnostics()} onInstallPlugin={() => void installLocalPlugin()} onRemovePlugin={plugin => void removeLocalPlugin(plugin)} onRunPluginAction={(plugin, action) => void runLocalPluginAction(plugin, action)} onPullOllama={() => void pullLocalOllamaModel()} onRemoveOllama={name => void removeLocalOllamaModel(name)} onClearModel={() => void clearLocalModel()} onStartVisual={() => void startVisualIndex()} onCancelVisual={() => void cancelVisualIndex()} onRemoveVisual={() => void removeVisualModel()} onStartTranscription={() => void startTranscriptionIndex()} onCancelTranscription={() => void cancelTranscriptionIndex()} onRemoveTranscription={() => void removeTranscriptionModel()} /> : page === 'timeline' ? <>
           <section className="intro-block"><div><p className="page-eyebrow">YOUR FILES, IN CONTEXT</p><h1>Knowledge timeline</h1><p className="intro-copy">Browse what you’ve been working on, ordered by the last modified date.</p></div><span className="phase-chip"><span /> PRIVATE · ON THIS DEVICE</span></section>
           <section className="timeline-filter-panel"><div className="timeline-filter-heading"><span className="filter-heading-icon"><CalendarDays size={16} /></span><div><strong>Explore your library over time</strong><small>Choose a time range, folder, or file type.</small></div></div><div className="search-filter-controls"><label><span>Time range</span><select value={timelineFilters.period} onChange={event => { const next = { ...timelineFilters, period: event.target.value as RecallXTimelineFilters['period'] }; setTimelineFilters(next); void loadTimeline(next) }}><option value="week">Past 7 days</option><option value="month">Past 30 days</option><option value="all">All indexed files</option></select></label><label><span>Folder</span><select value={timelineFilters.folderId || ''} onChange={event => { const next = { ...timelineFilters, folderId: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All folders</option>{folders.map(folder => <option value={folder.folderId} key={folder.folderId}>{folder.name}</option>)}</select></label><label><span>File type</span><select value={timelineFilters.category || ''} onChange={event => { const next = { ...timelineFilters, category: event.target.value || undefined }; setTimelineFilters(next); void loadTimeline(next) }}><option value="">All types</option><option value="Document">Documents</option><option value="Code">Code & notes</option><option value="Spreadsheet">Spreadsheets</option><option value="Image">Images</option><option value="Archive">Archives</option></select></label></div></section>
           {error && <div className="notice error-notice"><AlertCircle size={17} /><span>{error}</span><button onClick={() => setError('')} aria-label="Dismiss message"><X size={16} /></button></div>}
@@ -1374,8 +1689,9 @@ function MainApp() {
       { label: 'Preferences', hint: 'Set the Quick Recall shortcut and startup behavior', icon: <Settings2 size={16} />, run: () => { setPreferencesError(''); setSettingsOpen(true) } },
       { label: dark ? 'Switch to light appearance' : 'Switch to dark appearance', hint: 'Change RecallX colors', icon: dark ? <Sun size={16} /> : <Moon size={16} />, run: () => setDark(value => !value) },
     ]} />}
-    {settingsOpen && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}><form className="preferences-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title" onSubmit={event => void saveAppPreferences(event)}><header className="preview-header"><div><p className="section-kicker">MAKE RECALLX YOURS</p><h2 id="preferences-title">Quick Recall preferences</h2><p>Set how you open RecallX and start your workday.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close preferences"><X size={19} /></button></header><div className="preferences-fields"><label className="preferences-shortcut"><span>Global keyboard shortcut</span><input value={preferences.quickSearchShortcut} onChange={event => setPreferences(value => ({ ...value, quickSearchShortcut: event.target.value }))} maxLength={64} placeholder="CommandOrControl+Shift+Space" /><small>Use one to three modifiers, for example Control+Shift+Space.</small></label><label className="preferences-login"><input type="checkbox" checked={preferences.launchAtLogin} onChange={event => setPreferences(value => ({ ...value, launchAtLogin: event.target.checked }))} /><span><strong>Launch RecallX when I sign in</strong><small>RecallX stays in the system tray so Quick Recall is ready.</small></span></label>{preferencesError && <p className="preferences-error" role="alert">{preferencesError}</p>}</div><footer className="preferences-actions"><button className="clear-filters" type="button" onClick={() => setSettingsOpen(false)}>Cancel</button><button className="primary-button compact" type="submit" disabled={savingPreferences}>{savingPreferences ? 'Saving…' : 'Save preferences'}</button></footer></form></div>}
+    {settingsOpen && <div className="preview-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false) }}><form className="preferences-dialog" role="dialog" aria-modal="true" aria-labelledby="preferences-title" onSubmit={event => void saveAppPreferences(event)}><header className="preview-header"><div><p className="section-kicker">MAKE RECALLX YOURS</p><h2 id="preferences-title">RecallX preferences</h2><p>Set your colors, global shortcut, and launch behavior.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close preferences"><X size={19} /></button></header><div className="preferences-fields"><label className="preferences-shortcut"><span>Accent color</span><select value={accentColor} onChange={event => setAccentColor(event.target.value)}><option value="violet">Violet</option><option value="cyan">Cyan</option><option value="emerald">Emerald</option><option value="rose">Rose</option><option value="amber">Amber</option></select><small>Applied immediately and saved on this device.</small></label><label className="preferences-shortcut"><span>Global keyboard shortcut</span><input value={preferences.quickSearchShortcut} onChange={event => setPreferences(value => ({ ...value, quickSearchShortcut: event.target.value }))} maxLength={64} placeholder="CommandOrControl+Shift+Space" /><small>Use one to three modifiers, for example Control+Shift+Space.</small></label><label className="preferences-login"><input type="checkbox" checked={preferences.launchAtLogin} onChange={event => setPreferences(value => ({ ...value, launchAtLogin: event.target.checked }))} /><span><strong>Launch RecallX when I sign in</strong><small>RecallX stays in the system tray so Quick Recall is ready.</small></span></label>{preferencesError && <p className="preferences-error" role="alert">{preferencesError}</p>}</div><footer className="preferences-actions"><button className="clear-filters" type="button" onClick={() => setSettingsOpen(false)}>Cancel</button><button className="primary-button compact" type="submit" disabled={savingPreferences}>{savingPreferences ? 'Saving…' : 'Save preferences'}</button></footer></form></div>}
     {folderDropActive && <div className="folder-drop-overlay" role="status"><div><FolderOpen size={30} /><strong>Drop a folder to add it</strong><span>RecallX will index it on this device.</span></div></div>}
+    {showSampleLibrary && <SampleLibrary onClose={() => setShowSampleLibrary(false)} />}
     <OnboardingFlow onChooseFolder={chooseFolder} scan={scan} shortcut={preferences.quickSearchShortcut} />
   </div>
 }

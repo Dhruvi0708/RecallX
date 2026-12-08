@@ -15,6 +15,7 @@ from recallx_api.storage import (
     remove_plugin,
     run_plugin_search,
     search_files,
+    set_search_feedback,
     set_runtime_preferences,
     stage_files,
 )
@@ -66,6 +67,29 @@ def test_folder_removal_deletes_its_indexed_search_content(tmp_path, monkeypatch
     assert delete_indexed_folder(folder_id)
     assert search_files("confidential") == []
     assert privacy_report()["file_count"] == 0
+
+
+def test_search_cache_is_invalidated_after_folder_removal(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    folder_id = _index_one_file(folder, "cache" * 6, "private.txt", "distinctive cache invalidation phrase")
+
+    assert [item["name"] for item in search_files("distinctive cache invalidation")] == ["private.txt"]
+    assert delete_indexed_folder(folder_id)
+    assert search_files("distinctive cache invalidation") == []
+
+
+def test_search_feedback_updates_cached_result_immediately(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    _index_one_file(folder, "rank" * 8, "useful.txt", "ranking feedback distinctive terms")
+
+    result = search_files("ranking feedback distinctive")
+    assert result[0]["feedback_rating"] == 0
+    set_search_feedback("ranking feedback distinctive", int(result[0]["file_id"]), 1)
+    assert search_files("ranking feedback distinctive")[0]["feedback_rating"] == 1
 
 
 def test_backup_restore_recovers_indexed_search_data(tmp_path, monkeypatch) -> None:
@@ -125,6 +149,34 @@ def test_interrupted_scan_recovery_discards_uncommitted_data(tmp_path, monkeypat
     assert recovered is not None
     assert recovered["status"] == "interrupted"
     assert search_files("crash only content") == []
+
+
+def test_failed_scan_commit_rolls_back_to_previous_complete_index(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    _index_one_file(folder, "h" * 32, "old.txt", "old committed search content")
+    scan_id = "i" * 32
+    folder_id, _ = begin_scan(scan_id, folder)
+    stage_files(scan_id, folder_id, [{
+        "relative_path": "new.txt", "name": "new.txt", "extension": "TXT", "category": "Document",
+        "size_bytes": 20, "modified_at": "2026-04-01T00:00:00+00:00", "text_content": "new staged search content",
+    }])
+
+    from recallx_api import storage
+
+    def fail_before_commit(_connection):
+        raise RuntimeError("simulated transaction failure")
+
+    monkeypatch.setattr(storage, "_prune_extraction_cache", fail_before_commit)
+    with pytest.raises(RuntimeError, match="simulated transaction failure"):
+        finish_scan(scan_id, folder_id, {
+            "files_seen": 1, "supported_count": 1, "unsupported_count": 0, "total_bytes": 20,
+            "errors_count": 0, "file_types": {"Document": 1},
+        })
+
+    assert [row["name"] for row in search_files("old committed")] == ["old.txt"]
+    assert search_files("new staged") == []
 
 
 def test_declarative_plugin_can_run_local_search_and_rejects_code(tmp_path, monkeypatch) -> None:
