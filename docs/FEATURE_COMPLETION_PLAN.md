@@ -106,11 +106,12 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 9. Memory Time Machine — In progress
 
 - **Baseline:** observed local events, sessions, grouped views, heatmap, retention, reopen indexed files.
-- **Remaining:** reliable rename/move association, session quality and navigation, retention/privacy validation, clearly bounded historical claims.
+- **Completed in this pass:** watched in-folder file moves now produce one persisted activity event with source and destination paths; privacy opt-out and retention are covered by tests.
+- **Remaining:** directory move association, session quality and navigation review, retention/privacy validation on Windows, and clearly bounded historical claims.
 - **Likely files:** watcher, storage/activity migrations, main API, renderer timeline and tests.
 - **Risks/dependencies:** event delivery differs by filesystem; no historical contents should be inferred where only metadata events were retained.
-- **Acceptance:** retention deletes only expired activity records; disabled tracking stops collection; sessions link only observed events and current indexed files; unavailable history is clearly stated.
-- **Tests/manual:** fake-clock retention/session tests, watcher rename/move tests, privacy opt-out check.
+- **Acceptance:** retention deletes only expired activity records; disabled tracking stops collection; in-folder file moves preserve both observed paths; sessions link only observed events and current indexed files; unavailable history is clearly stated.
+- **Tests/manual:** automated retention, privacy opt-out and in-folder move-pair tests pass; Windows timeline/navigation checks remain.
 
 ### 10. Document Version Intelligence — In progress
 

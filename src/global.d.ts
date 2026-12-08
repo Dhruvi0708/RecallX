@@ -183,7 +183,8 @@ interface RecallXActivityEvent {
   folder_id: string
   folder_name: string
   relative_path: string
-  event_type: 'created' | 'modified' | 'deleted'
+  event_type: 'created' | 'modified' | 'deleted' | 'moved'
+  related_path?: string | null
   observed_at: string
 }
 
@@ -197,7 +198,7 @@ interface RecallXVersionData {
   exact_duplicates: Array<{ content_hash: string; copies: number; files: RecallXExploreFile[] }>
   near_duplicates: Array<{ similarity: number; files: RecallXExploreFile[] }>
   similar_images?: Array<{ similarity: number; distance: number; files: RecallXExploreFile[] }>
-  version_timeline?: Array<{ folder_id: string; folder_name: string; relative_path: string; events: Array<{ event_type: string; observed_at: string; file_id: number | null }> }>
+  version_timeline?: Array<{ folder_id: string; folder_name: string; relative_path: string; events: Array<{ event_type: string; observed_at: string; file_id: number | null; related_path?: string | null }> }>
   checked_images?: number
   checked_text_files: number
 }

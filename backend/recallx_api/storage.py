@@ -348,6 +348,11 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ALTER TABLE media_transcripts ADD COLUMN base_text TEXT NOT NULL DEFAULT '';
                 INSERT INTO schema_migrations(version, applied_at) VALUES (20, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 21:
+            connection.executescript("""
+                ALTER TABLE activity_events ADD COLUMN related_path TEXT;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (21, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -1151,6 +1156,23 @@ def record_activity_event(folder_id: str, relative_path: str, event_type: str) -
         )
 
 
+def record_activity_move(folder_id: str, source_path: str, destination_path: str) -> None:
+    """Record an observed in-folder file move with its source and destination paths."""
+    with _connect() as connection:
+        settings = {row["key"]: row["value"] for row in connection.execute("SELECT key,value FROM user_settings WHERE key IN ('activity_tracking','activity_retention_days')")}
+        if settings.get("activity_tracking", "true") != "true":
+            return
+        retention_days = max(1, min(3650, int(settings.get("activity_retention_days", "90"))))
+        connection.execute(
+            "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at, related_path) VALUES (?, ?, 'moved', ?, ?)",
+            (folder_id, destination_path.replace("\\", "/"), _utc_now(), source_path.replace("\\", "/")),
+        )
+        connection.execute(
+            "DELETE FROM activity_events WHERE observed_at<? OR id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)",
+            ((datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat(),),
+        )
+
+
 def get_activity_preferences() -> dict[str, object]:
     with _connect() as connection:
         values = {row["key"]: row["value"] for row in connection.execute("SELECT key,value FROM user_settings WHERE key IN ('activity_tracking','activity_retention_days')")}
@@ -1296,7 +1318,7 @@ def run_plugin_search(plugin_id: str, action_id: str) -> list[dict[str, object]]
 def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT e.id, e.folder_id, d.name AS folder_name, e.relative_path, e.event_type, e.observed_at, f.id AS file_id "
+            "SELECT e.id, e.folder_id, d.name AS folder_name, e.relative_path, e.event_type, e.observed_at, e.related_path, f.id AS file_id "
             "FROM activity_events e JOIN folders d ON d.id=e.folder_id "
             "LEFT JOIN files f ON f.folder_id=e.folder_id AND f.relative_path=e.relative_path "
             "ORDER BY e.observed_at DESC LIMIT ?",
@@ -1304,6 +1326,7 @@ def activity_timeline(limit: int = 250) -> list[dict[str, object]]:
         ).fetchall()
     return [{"id": int(row["id"]), "file_id": int(row["file_id"]) if row["file_id"] is not None else None, "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
              "relative_path": str(row["relative_path"]), "event_type": str(row["event_type"]),
+             "related_path": str(row["related_path"]) if row["related_path"] is not None else None,
              "observed_at": str(row["observed_at"])} for row in rows]
 
 

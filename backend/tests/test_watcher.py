@@ -1,10 +1,10 @@
 from pathlib import Path
 
 import pytest
-from watchdog.events import FileModifiedEvent
+from watchdog.events import FileModifiedEvent, FileMovedEvent
 
 from recallx_api import watcher as watcher_module
-from recallx_api.storage import begin_scan, finish_scan, pending_indexing_events, search_files, stage_files
+from recallx_api.storage import activity_timeline, begin_scan, finish_scan, pending_indexing_events, search_files, stage_files
 from recallx_api.watcher import FolderWatcher, _FolderHandler
 
 
@@ -53,6 +53,31 @@ def test_watcher_create_modify_move_and_delete_converge_to_disk(tmp_path, monkey
     moved.unlink()
     watcher._apply((folder_id, str(root), "moved.txt", "delete", False))
     assert search_files("updated replacement") == []
+
+
+def test_file_move_is_a_single_observed_activity_with_both_paths(tmp_path, monkeypatch) -> None:
+    root = tmp_path / "library"
+    root.mkdir()
+    folder_id = _seed_file(root, monkeypatch, "before.txt", "alpha move searchable phrase")
+    before = root / "before.txt"
+    after = root / "after.txt"
+    before.rename(after)
+    watcher = FolderWatcher()
+    handler = _FolderHandler(watcher, folder_id, root)
+
+    handler.on_moved(FileMovedEvent(str(before), str(after)))
+    queued = pending_indexing_events()
+    assert [event["event_type"] for event in queued] == ["move_delete", "move_sync"]
+    watcher._apply((folder_id, str(root), "before.txt", "move_delete", False))
+    watcher._apply((folder_id, str(root), "after.txt", "move_sync", False))
+
+    assert search_files("move searchable")[0]["name"] == "after.txt"
+    events = activity_timeline()
+    moves = [event for event in events if event["event_type"] == "moved"]
+    assert len(moves) == 1
+    assert moves[0]["related_path"] == "before.txt"
+    assert moves[0]["relative_path"] == "after.txt"
+    assert not any(event["event_type"] in {"created", "deleted"} for event in events)
 
 
 def test_locked_or_failing_incremental_extraction_keeps_previous_index(tmp_path, monkeypatch) -> None:

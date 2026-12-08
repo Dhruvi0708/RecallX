@@ -1075,7 +1075,7 @@ def discover_activity() -> dict[str, object]:
         session["event_count"] = int(session["event_count"]) + 1
         event_types = session["event_types"]
         event_types[str(item["event_type"])] = int(event_types.get(str(item["event_type"]), 0)) + 1
-        label = str(item["relative_path"])
+        label = f"{item['related_path']} → {item['relative_path']}" if item["event_type"] == "moved" and item.get("related_path") else str(item["relative_path"])
         if label not in session["files"]:
             session["files"].append(label)
             if item.get("file_id") is not None:
@@ -1123,7 +1123,7 @@ def discover_versions() -> dict[str, object]:
     event_folder_names: dict[str, str] = {}
     for event in activity_timeline(1000):
         key = (str(event["folder_id"]), str(event["relative_path"]))
-        timeline[key].append({"event_type": event["event_type"], "observed_at": event["observed_at"], "file_id": event["file_id"]})
+        timeline[key].append({"event_type": event["event_type"], "observed_at": event["observed_at"], "file_id": event["file_id"], "related_path": event.get("related_path")})
         event_folder_names[key[0]] = str(event["folder_name"])
     version_timeline = [{"folder_id": folder_id, "folder_name": event_folder_names.get(folder_id, ""), "relative_path": relative_path,
                          "events": sorted(events, key=lambda item: str(item["observed_at"]), reverse=True)}

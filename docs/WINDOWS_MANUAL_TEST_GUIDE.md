@@ -90,8 +90,9 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 3. Filter by a shared entity, then by a topic, folder, and date. Confirm the visible nodes and edges narrow together; keyboard-focus a node and press Enter to open its file.
 4. Pan and zoom, reset the view, export the visible graph JSON, and confirm it includes node metadata, entity/topic labels, relationship reasons and confidence, but no document text.
 5. Open Project Discovery. Save and rename a suggested workspace, pin it, change membership, merge or split a saved workspace, restart RecallX, and confirm names, pins and membership persist. Add another related document and check that the suggested cluster retains its identity.
+6. With activity tracking enabled, rename a file within one watched folder and move another file between its subfolders. Confirm each appears as one “moved” event showing both the previous and current relative paths; then disable tracking and confirm no new events are recorded.
 
-**Expected:** graph links are explainable and the saved workspace curation remains after restart and rediscovery. **Failure:** unrelated files appear linked without evidence, graph filters leave orphan edges, keyboard activation fails, export contains document bodies, or a new member resets a saved project identity. Record only synthetic filenames and screenshots.
+**Expected:** graph links are explainable, saved workspace curation remains after restart and rediscovery, and in-folder file moves appear as one event. **Failure:** unrelated files appear linked without evidence, graph filters leave orphan edges, keyboard activation fails, export contains document bodies, a new member resets a saved project identity, or a move appears as separate delete/create changes. Record only synthetic filenames and screenshots.
 
 ## Result template
 

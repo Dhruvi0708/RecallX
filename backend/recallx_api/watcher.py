@@ -16,7 +16,7 @@ from watchdog.observers import Observer
 from recallx_api.scanner import index_file, is_excluded, resolve_folder, SKIPPED_DIRECTORIES, SUPPORTED_TYPES
 from recallx_api.storage import (
     complete_indexing_event, enqueue_indexing_event, fail_indexing_event, indexing_queue_status,
-    indexed_file_metadata, list_watched_folders, pending_indexing_events, record_activity_event, remove_watched_path, upsert_watched_file,
+    indexed_file_metadata, list_watched_folders, pending_indexing_events, record_activity_event, record_activity_move, remove_watched_path, upsert_watched_file,
 )
 
 REMOTE_RECONCILE_INTERVAL_SECONDS = 300
@@ -76,8 +76,20 @@ class _FolderHandler(FileSystemEventHandler):
         self._enqueue(event, "delete", event.src_path)
 
     def on_moved(self, event: FileSystemEvent) -> None:
-        self._enqueue(event, "delete", event.src_path)
         destination = getattr(event, "dest_path", "")
+        if not event.is_directory and destination:
+            try:
+                source_relative = Path(event.src_path).relative_to(self.root).as_posix()
+                destination_relative = Path(destination).relative_to(self.root).as_posix()
+            except ValueError:
+                source_relative = destination_relative = ""
+            if source_relative and destination_relative and source_relative.casefold() != ".recallxignore" and destination_relative.casefold() != ".recallxignore" and not is_excluded(self.root, Path(event.src_path)) and not is_excluded(self.root, Path(destination)):
+                if not any(part.casefold() in SKIPPED_DIRECTORIES for part in Path(source_relative).parts + Path(destination_relative).parts):
+                    self.service.enqueue(self.folder_id, str(self.root), source_relative, "move_delete", False)
+                    self.service.enqueue(self.folder_id, str(self.root), destination_relative, "move_sync", False)
+                    record_activity_move(self.folder_id, source_relative, destination_relative)
+                    return
+        self._enqueue(event, "delete", event.src_path)
         self._enqueue(event, "sync_tree" if event.is_directory else "sync", destination)
 
 
@@ -247,13 +259,13 @@ class FolderWatcher:
                 self.watch(folder_id, folder_path)
 
     def _apply(self, event: tuple[str, str, str, str, bool]) -> None:
-        folder_id, root_text, relative, kind, is_directory = event
+        folder_id, root_text, relative, kind, is_directory = event[:5]
         root = Path(root_text)
         target = root / relative
-        if kind == "delete":
+        if kind in {"delete", "move_delete"}:
             existed = any(path.replace("\\", "/").casefold() == relative.casefold() for path in indexed_file_metadata(folder_id))
             remove_watched_path(folder_id, relative, recursive=is_directory)
-            if existed:
+            if existed and kind == "delete":
                 record_activity_event(folder_id, relative, "deleted")
             return
         if is_directory and kind == "sync_tree":
@@ -297,7 +309,8 @@ class FolderWatcher:
         item = index_file(root, target)
         if item:
             upsert_watched_file(folder_id, item)
-            record_activity_event(folder_id, relative, "modified" if existed else "created")
+            if kind != "move_sync":
+                record_activity_event(folder_id, relative, "modified" if existed else "created")
         else:
             remove_watched_path(folder_id, relative)
 
@@ -332,7 +345,7 @@ class FolderWatcher:
                         continue
                     self._apply((folder_id, folder["path"], str(event["relative_path"]), str(event["event_type"]), bool(event["is_directory"])))
                     complete_indexing_event(int(event["id"]), str(event["queued_at"]))
-                    if str(event["event_type"]) in {"sync", "sync_tree"} and self.on_index_change:
+                    if str(event["event_type"]) in {"sync", "sync_tree", "move_sync"} and self.on_index_change:
                         self.on_index_change()
                     with self._lock:
                         self.processed += 1
