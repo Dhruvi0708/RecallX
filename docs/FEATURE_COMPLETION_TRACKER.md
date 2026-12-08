@@ -28,7 +28,7 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 |---|---|---|
 | `npm run build` | Passed on 2026-12-08 | TypeScript project build and Vite production bundle; compilation only |
 | `git diff --check` | Passed on 2026-12-08 | Existing working-tree edits; Git reported LF-to-CRLF normalization warnings only |
-| `backend/.venv/Scripts/python.exe -m pytest -q` | Passed: 45 tests on 2026-12-08 | Scanner/watcher/search/storage/privacy/semantic/lifecycle tests; no FastAPI lifecycle deprecation warnings. Tests include unchanged-content reuse, mid-read file mutation, inaccessible-folder preservation, watcher recovery, and transactional rollback. |
+| `backend/.venv/Scripts/python.exe -m pytest -q` | Passed: 46 tests on 2026-12-08 | Scanner/watcher/search/storage/privacy/semantic/lifecycle tests; no FastAPI lifecycle deprecation warnings. Tests include unchanged-content reuse, mid-read file mutation, inaccessible-folder preservation, watcher recovery, hybrid ranking fusion, and transactional rollback. |
 | `node --test electron/*.test.cjs src/*.test.mjs` | Passed: 9 tests on 2026-12-08 | Existing file policy plus shortcut registration/conflict/fallback and Quick Recall keyword/hybrid behavior |
 | `npm run build` | Passed on 2026-12-08 | TypeScript project build and Vite production bundle; compilation only |
 | `node --check electron/main.cjs`; `node --check electron/preload.cjs`; `git diff --check` | Passed on 2026-12-08 | Syntax checks and whitespace validation; Git emitted LF-to-CRLF normalization warnings only |
