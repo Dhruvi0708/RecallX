@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import threading
+import time
+import shutil
 import uuid
 import sqlite3
 import os
 import json
+import mailbox
 import re
 import hashlib
 from contextlib import asynccontextmanager
@@ -36,6 +39,7 @@ from recallx_api import transcription
 from recallx_api.knowledge_graph import build_knowledge_graph
 from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query, configure_runtime
 from recallx_api import text_extraction
+from recallx_api import managed_imports
 from recallx_api.storage import (
     begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan, indexed_file_metadata,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
@@ -54,6 +58,8 @@ from recallx_api.storage import (
     visual_index_totals, save_visual_embedding, visual_embedding_search, transcription_files_to_index,
     transcription_index_totals, save_media_transcript, media_transcript,
     clear_visual_embeddings, clear_media_transcripts,
+    list_managed_imports, managed_import_by_hash, managed_import_item_hashes,
+    create_managed_import, managed_import, delete_managed_import,
 )
 from recallx_api.watcher import watcher
 
@@ -99,6 +105,15 @@ async def require_local_api_token(request, call_next):
 
 class StartScanRequest(BaseModel):
     folder_path: str = Field(min_length=1, max_length=4096)
+
+
+class ImportPreviewRequest(BaseModel):
+    kind: Literal["bookmarks", "email"]
+    path: str = Field(min_length=1, max_length=4096)
+
+
+class ImportConfirmRequest(BaseModel):
+    preview_id: str = Field(min_length=32, max_length=64)
 
 
 class AnswerTurn(BaseModel):
@@ -195,6 +210,8 @@ _visual_jobs: dict[str, dict[str, object]] = {}
 _visual_jobs_lock = threading.Lock()
 _transcription_jobs: dict[str, dict[str, object]] = {}
 _transcription_jobs_lock = threading.Lock()
+_import_previews: dict[str, dict[str, object]] = {}
+_import_previews_lock = threading.RLock()
 _graph_cache_lock = threading.RLock()
 _graph_cache_signature: tuple[tuple[object, ...], ...] | None = None
 _graph_cache_payload: dict[str, object] | None = None
@@ -555,6 +572,107 @@ def cancel_scan(scan_id: str) -> dict[str, object]:
             job.cancel_event.set()
             job.status = "cancelling"
         return _snapshot(job)
+
+
+@app.post("/api/imports/preview", tags=["managed imports"])
+def preview_managed_import(request: ImportPreviewRequest) -> dict[str, object]:
+    try:
+        parsed = managed_imports.parse_source(request.path, request.kind)
+    except (OSError, ValueError, mailbox.Error) as error:
+        raise HTTPException(status_code=400, detail=str(error) or "The selected import could not be read safely.") from error
+    except Exception as error:
+        logger.info("Managed import preview failed: %s", type(error).__name__)
+        raise HTTPException(status_code=400, detail="The selected source could not be parsed safely.") from error
+    if not parsed["records"]:
+        raise HTTPException(status_code=422, detail="No supported bookmark or email records were found.")
+    duplicate_source = managed_import_by_hash(request.kind, str(parsed["source_hash"]))
+    preview_id = uuid.uuid4().hex
+    with _import_previews_lock:
+        now = time.monotonic()
+        for key in [key for key, value in _import_previews.items() if now - float(value["created_monotonic"]) > 900]:
+            del _import_previews[key]
+        _import_previews[preview_id] = {**parsed, "created_monotonic": now}
+    records = parsed["records"]
+    existing = managed_import_item_hashes([str(item["record_hash"]) for item in records])
+    return {"preview_id": preview_id, "kind": request.kind, "source_name": parsed["source_name"],
+            "source_size": parsed["source_size"], "record_count": parsed["record_count"],
+            "duplicate_source": bool(duplicate_source), "duplicate_records": len(existing),
+            "records": [{key: item.get(key) for key in ("kind", "title", "url", "folder", "added_at", "modified_at", "subject", "sender", "date", "content", "attachment_names")} for item in records[:managed_imports.MAX_PREVIEW]]}
+
+
+@app.post("/api/imports/confirm", status_code=202, tags=["managed imports"])
+def confirm_managed_import(request: ImportConfirmRequest, background_tasks: BackgroundTasks) -> dict[str, object]:
+    with _import_previews_lock:
+        preview = _import_previews.pop(request.preview_id, None)
+    if preview is None or time.monotonic() - float(preview["created_monotonic"]) > 900:
+        raise HTTPException(status_code=410, detail="Import preview expired. Select the source again.")
+    existing_source = managed_import_by_hash(str(preview["kind"]), str(preview["source_hash"]))
+    if existing_source:
+        return {"duplicate": True, "import": existing_source}
+    records = list(preview["records"])
+    duplicate_hashes = managed_import_item_hashes([str(item["record_hash"]) for item in records])
+    records = [item for item in records if str(item["record_hash"]) not in duplicate_hashes]
+    if not records:
+        raise HTTPException(status_code=409, detail="Every record in this source is already imported.")
+    import_id = uuid.uuid4().hex
+    root = database_path().parent / "managed-imports" / import_id[:16]
+    try:
+        written = managed_imports.materialize_records(root, records)
+        scan = start_scan(StartScanRequest(folder_path=str(root)), background_tasks)
+        item = {"id": import_id, "kind": preview["kind"], "source_name": preview["source_name"],
+                "source_hash": preview["source_hash"], "root_path": str(root), "folder_id": scan["folder_id"],
+                "scan_id": scan["scan_id"], "record_count": written}
+        if not create_managed_import(item, [str(record["record_hash"]) for record in records]):
+            cancel_scan(str(scan["scan_id"]))
+            delete_indexed_folder(str(scan["folder_id"]))
+            shutil.rmtree(root, ignore_errors=True)
+            raise HTTPException(status_code=409, detail="Some records were imported elsewhere at the same time. Preview the source again.")
+    except HTTPException:
+        shutil.rmtree(root, ignore_errors=True)
+        raise
+    except (OSError, ValueError, sqlite3.Error) as error:
+        shutil.rmtree(root, ignore_errors=True)
+        logger.warning("Managed import confirmation failed: %s", type(error).__name__)
+        raise HTTPException(status_code=409, detail=str(error) or "Import could not be started.") from error
+    return {"duplicate": False, "import": item, "scan": scan, "skipped_duplicates": len(duplicate_hashes)}
+
+
+@app.get("/api/imports", tags=["managed imports"])
+def get_managed_imports() -> list[dict[str, object]]:
+    output = []
+    for item in list_managed_imports():
+        scan = get_saved_scan(str(item["scan_id"])) if item.get("scan_id") else None
+        with _jobs_lock:
+            active = _jobs.get(str(item.get("scan_id")))
+            status = _snapshot(active) if active else scan
+        status_name = (status or {}).get("status", "complete")
+        seen = int((status or {}).get("files_seen", item["record_count"]))
+        output.append({**item, "status": status_name,
+                       "progress": 100 if status_name in _TERMINAL_STATES else round(min(100, seen * 100 / max(1, int(item["record_count"]))), 1),
+                       "indexed": (status or {}).get("supported_count", item["record_count"]),
+                       "error": (status or {}).get("error")})
+    return output
+
+
+@app.delete("/api/imports/{import_id}", tags=["managed imports"])
+def remove_managed_import_route(import_id: str) -> dict[str, bool]:
+    item = managed_import(import_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Import collection not found.")
+    with _jobs_lock:
+        active = _jobs.get(str(item.get("scan_id")))
+        if active and active.status not in _TERMINAL_STATES:
+            raise HTTPException(status_code=409, detail="Wait for indexing to finish or cancel the import scan first.")
+    root = Path(str(item["root_path"])).resolve()
+    managed_root = (database_path().parent / "managed-imports").resolve()
+    if not root.is_relative_to(managed_root) or root == managed_root:
+        raise HTTPException(status_code=409, detail="The managed import path failed its safety check.")
+    if item.get("folder_id"):
+        watcher.unwatch(str(item["folder_id"]))
+        delete_indexed_folder(str(item["folder_id"]))
+    delete_managed_import(import_id)
+    shutil.rmtree(root, ignore_errors=True)
+    return {"deleted": True}
 
 
 @app.get("/api/folders", tags=["library"])

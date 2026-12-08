@@ -129,7 +129,7 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 
 4. In Versions, compare two known versions and one unrelated similar-text document. Confirm exact and probable relationships are labeled distinctly, side-by-side text opens, manually grouped files remain grouped after restart, removing a group member works, and a missing file is identified instead of opened. Move a file inside a watched folder and verify the observed path pair is accurate.
 
-5. Exercise imported-content requirements only if an import UI is available in the build. The current build has extraction support for user-provided bookmark exports and EML/MBOX sources but does not expose the managed import workflow. Do not browse browser profiles or fetch bookmark URLs. Treat absent import preview, deduplication, cancellation and removal controls as not implemented.
+5. Exercise imported-content requirements only if an import UI is available in the build. Verify the managed import workflow with a disposable browser bookmark export, one EML with a small TXT attachment, and an MBOX containing a duplicate Message-ID. Confirm preview metadata, nested bookmark folders, duplicate warnings/skips, searchable titles/URLs and email fields/attachment text, scan progress/cancellation, and collection removal. Confirm the source files remain unchanged and RecallX does not browse browser profiles or visit URLs. Corrupt or oversized sources should show a clear error without partial records.
 
 ## Milestone 2 legacy Office format decision
 

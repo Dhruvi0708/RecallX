@@ -52,7 +52,7 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 
 | Check | Result | Evidence / scope |
 |---|---|---|
-| `backend/.venv/Scripts/python.exe -m pytest -q` (run from `backend/`) | Passed: 78 tests | Includes new bounded EML/MBOX text attachment extraction, unsafe/archive attachment exclusion, bookmark folder/metadata extraction, graph cache reuse/invalidation, and project identity after file movement. The attempted root-directory invocation failed collection because `recallx_api` was not on that invocation's import path; no test was removed, and the documented backend-directory invocation passed. |
+| `backend/.venv/Scripts/python.exe -m pytest -q` (run from `backend/`) | Passed: 83 tests | Includes bookmark/EML import preview, persistent duplicate detection, generated record materialization, end-to-end direct-handler indexing/search/removal, unsafe attachment exclusion, graph cache reuse/invalidation, and project identity after file movement. The attempted root-directory invocation failed collection because `recallx_api` was not on that invocation's import path; no test was removed, and the documented backend-directory invocation passed. |
 | `npm run build` | Passed | TypeScript and Vite production build; includes project activity and version move/group controls. |
 | `node --test electron/*.test.cjs src/*.test.mjs` | Passed: 11 tests | Existing file policy, shortcut, query interpretation and Quick Recall helper coverage. |
 | `node --check electron/main.cjs`; `node --check electron/preload.cjs`; Python `py_compile` for edited modules and verifier | Passed | Syntax checks only; they do not prove native integration or local model inference. |
@@ -60,7 +60,7 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 
 ### Milestone 2 status
 
-**Not complete.** This pass made bounded email attachment text and structured bookmark extraction available in the existing extractor and added tests. It did not build the managed-import preview/deduplication/organization/removal UI or backend workflow. Multi-frame video semantic embeddings and timestamp-linked retrieval are not implemented. Legacy `.doc/.ppt/.xls` text extraction is not implemented; dependency findings and packaging/security concerns are recorded in `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md`. Actual model inference, real-device benchmarks, and the Windows runtime package remain pending.
+**Not complete.** Managed bookmark and EML/MBOX imports now have an explicit native file picker, bounded preview, confirm/cancel states, duplicate source and message checks, generated searchable records, import history, scan progress/cancellation, and safe collection removal. Direct-handler integration tests verify both source types reach indexed search and removal. Native Windows UI and mailbox-scale behavior remain manual validation pending. Multi-frame video semantic embeddings and timestamp-linked retrieval are not implemented. Legacy `.doc/.ppt/.xls` text extraction is not implemented; dependency findings and packaging/security concerns are recorded in `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md`. Actual CLIP inference and real-device benchmarks remain pending.
 
 ### Milestone 3 status
 

@@ -178,6 +178,17 @@ interface RecallXProject {
   activity?: Array<{ event_type: string; observed_at: string; relative_path: string; related_path?: string | null; file_id: number | null }>
 }
 
+interface RecallXManagedImport {
+  id: string; kind: 'bookmarks' | 'email'; source_name: string; source_hash: string; root_path: string;
+  folder_id: string | null; scan_id: string | null; record_count: number; created_at: string;
+  status: string; progress: number; indexed: number; error?: string | null
+}
+interface RecallXImportPreview {
+  preview_id: string; kind: 'bookmarks' | 'email'; source_name: string; source_size: number;
+  record_count: number; duplicate_source: boolean; duplicate_records: number;
+  records: Array<{ kind: string; title?: string; url?: string; folder?: string; added_at?: string; modified_at?: string; subject?: string; sender?: string; date?: string; content?: string; attachment_names?: string[] }>
+}
+
 interface RecallXActivityEvent {
   id: number
   file_id: number | null
@@ -270,6 +281,11 @@ interface RecallXDesktopBridge {
   savePreferences: (preferences: RecallXPreferences) => Promise<RecallXPreferences>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'): Promise<RecallXDiscoverPayload>
+  selectImportSource(kind: 'bookmarks' | 'email'): Promise<string | null>
+  previewImport(source: { kind: 'bookmarks' | 'email'; path: string }): Promise<RecallXImportPreview>
+  confirmImport(previewId: string): Promise<{ duplicate: boolean; import?: RecallXManagedImport; scan?: RecallXScan; skipped_duplicates?: number }>
+  listImports(): Promise<RecallXManagedImport[]>
+  removeImport(importId: string, sourceName: string): Promise<boolean>
   setFileAnnotation: (fileId: number, annotation: Pick<RecallXAnnotation, 'pinned' | 'tags' | 'note'>) => Promise<RecallXAnnotation>
   moveToTrash: (fileId: number) => Promise<RecallXCleanupRecord | false>
   openRecycleBin: () => Promise<boolean>

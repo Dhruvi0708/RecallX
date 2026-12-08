@@ -353,6 +353,21 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ALTER TABLE activity_events ADD COLUMN related_path TEXT;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (21, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 22:
+            connection.executescript("""
+                CREATE TABLE managed_imports (
+                    id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('bookmarks','email')),
+                    source_name TEXT NOT NULL, source_hash TEXT NOT NULL, root_path TEXT NOT NULL,
+                    folder_id TEXT, scan_id TEXT, record_count INTEGER NOT NULL, created_at TEXT NOT NULL,
+                    UNIQUE(kind, source_hash)
+                );
+                CREATE TABLE managed_import_items (
+                    import_id TEXT NOT NULL REFERENCES managed_imports(id) ON DELETE CASCADE,
+                    record_hash TEXT NOT NULL, PRIMARY KEY(import_id, record_hash)
+                );
+                CREATE UNIQUE INDEX managed_import_item_unique ON managed_import_items(record_hash);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (22, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -1529,6 +1544,60 @@ def delete_indexed_folder(folder_id: str) -> bool:
     if cursor.rowcount:
         invalidate_search_cache()
     return cursor.rowcount > 0
+
+
+def list_managed_imports() -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT id,kind,source_name,source_hash,root_path,folder_id,scan_id,record_count,created_at FROM managed_imports ORDER BY created_at DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def managed_import_by_hash(kind: str, source_hash: str) -> dict[str, object] | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM managed_imports WHERE kind=? AND source_hash=?", (kind, source_hash)).fetchone()
+    return dict(row) if row else None
+
+
+def managed_import_item_hashes(hashes: list[str]) -> set[str]:
+    if not hashes:
+        return set()
+    with _connect() as connection:
+        found: set[str] = set()
+        for offset in range(0, len(hashes), 400):
+            batch = hashes[offset:offset + 400]
+            marks = ",".join("?" for _ in batch)
+            found.update(str(row[0]) for row in connection.execute(f"SELECT record_hash FROM managed_import_items WHERE record_hash IN ({marks})", batch))
+    return found
+
+
+def create_managed_import(item: dict[str, object], record_hashes: list[str]) -> bool:
+    with _connect() as connection:
+        try:
+            connection.execute(
+                "INSERT INTO managed_imports(id,kind,source_name,source_hash,root_path,folder_id,scan_id,record_count,created_at) VALUES (?,?,?,?,?,?,?,?,?)",
+                (item["id"], item["kind"], item["source_name"], item["source_hash"], item["root_path"], item.get("folder_id"), item.get("scan_id"), item["record_count"], _utc_now()),
+            )
+            connection.executemany("INSERT INTO managed_import_items(import_id,record_hash) VALUES (?,?)", [(item["id"], value) for value in record_hashes])
+        except sqlite3.IntegrityError:
+            return False
+    return True
+
+
+def managed_import(import_id: str) -> dict[str, object] | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM managed_imports WHERE id=?", (import_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_managed_import(import_id: str) -> dict[str, object] | None:
+    with _connect() as connection:
+        row = connection.execute("SELECT * FROM managed_imports WHERE id=?", (import_id,)).fetchone()
+        if row is None:
+            return None
+        connection.execute("DELETE FROM managed_imports WHERE id=?", (import_id,))
+    return dict(row)
 
 
 def reset_local_index() -> None:

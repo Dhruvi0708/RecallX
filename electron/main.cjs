@@ -477,6 +477,42 @@ ipcMain.handle('recallx:discover', async (event, section) => {
   return callLocalApi(`/api/discover/${routes[section]}`)
 })
 
+ipcMain.handle('recallx:import-select', async (event, kind) => {
+  assertTrustedSender(event)
+  if (!['bookmarks', 'email'].includes(kind)) throw new Error('Choose bookmarks or email imports.')
+  const filters = kind === 'bookmarks'
+    ? [{ name: 'Browser bookmark export', extensions: ['html', 'htm'] }]
+    : [{ name: 'Email messages and mailboxes', extensions: ['eml', 'mbox'] }]
+  const selected = await dialog.showOpenDialog(mainWindow, { title: kind === 'bookmarks' ? 'Choose a bookmark export' : 'Choose an email source', properties: ['openFile'], filters })
+  return selected.canceled ? null : selected.filePaths[0]
+})
+
+ipcMain.handle('recallx:import-preview', async (event, source) => {
+  assertTrustedSender(event)
+  if (!source || !['bookmarks', 'email'].includes(source.kind) || typeof source.path !== 'string' || source.path.length > 4096) throw new Error('Choose a valid import source.')
+  return callLocalApi('/api/imports/preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(source) })
+})
+
+ipcMain.handle('recallx:import-confirm', async (event, previewId) => {
+  assertTrustedSender(event)
+  if (typeof previewId !== 'string' || !/^[\da-f]{32}$/i.test(previewId)) throw new Error('The import preview has expired.')
+  return callLocalApi('/api/imports/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ preview_id: previewId }) })
+})
+
+ipcMain.handle('recallx:imports-list', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/imports')
+})
+
+ipcMain.handle('recallx:import-remove', async (event, importId, sourceName) => {
+  assertTrustedSender(event)
+  if (typeof importId !== 'string' || !/^[\da-f]{32}$/i.test(importId)) throw new Error('Invalid managed import id.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove import', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove imported collection?', message: `Remove ${String(sourceName || 'this import').slice(0, 120)} from RecallX?`, detail: 'This deletes only RecallX’s generated copy and index entries. The original source stays untouched.' })
+  if (answer.response !== 0) return false
+  await callLocalApi(`/api/imports/${encodeURIComponent(importId)}`, { method: 'DELETE' })
+  return true
+})
+
 ipcMain.handle('recallx:list-collections', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/collections')

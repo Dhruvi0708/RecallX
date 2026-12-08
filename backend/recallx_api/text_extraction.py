@@ -170,13 +170,15 @@ class _BookmarkParser(HTMLParser):
             metadata = [f"{key.replace('_', ' ')}: {value}" for key, value in self._attributes.items()]
             prefix = " / ".join(self._folder_stack)
             title = f"{prefix} / {label}" if prefix and label else label or prefix
-            self.records.append({"title": label, "url": destination, "folder": prefix,
-                                 "added_at": self._attributes.get("add_date", ""),
-                                 "modified_at": self._attributes.get("last_modified", "")})
-            value = f"{title} — {destination}" if title else destination
-            if metadata:
-                value += " (" + "; ".join(metadata) + ")"
-            self.links.append(value)
+            if len(self.records) < 5000:
+                self.records.append({"title": label[:2048], "url": destination[:4096], "folder": prefix[:1024],
+                                     "added_at": self._attributes.get("add_date", "")[:64],
+                                     "modified_at": self._attributes.get("last_modified", "")[:64]})
+                value = f"{title} — {destination}" if title else destination
+                if metadata:
+                    value += " (" + "; ".join(metadata) + ")"
+                if len(self.links) < 5000:
+                    self.links.append(value[:4096])
             self._href = ""
             self._attributes = {}
 
