@@ -94,24 +94,25 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 
 **Graph export shape:** `nodes[]` contains indexed file metadata plus `topics[]` and `entities[]`; `edges[]` contains source/target file IDs, confidence/strength, relationship type, shared labels and human-readable reasons. Exports are generated client-side from the currently visible filtered graph and contain no document text.
 
-### 8. Automatic Project Discovery — In progress
+### 8. Automatic Project Discovery — Automated persistence implemented; Windows workflow pending
 
 - **Baseline:** topic/folder clusters and local saved workspaces; recent changes added pin/merge/split/export actions.
-- **Remaining:** verify those operations and persistence; automatic membership refresh; activity stream; clustering quality and summary accuracy.
+- **Completed in this pass:** SQLite-backed saved names, pins, included/excluded file references, merge/split mutations and local API; unique content hashes reconnect members across watched roots; unresolved members survive later edits and are surfaced instead of being silently discarded. Automatic suggestions remain recomputed from the current index.
+- **Remaining:** native Windows restart/UI validation, dedicated project activity stream, clustering quality and summary accuracy.
 - **Likely files:** `backend/recallx_api/main.py`, storage/activity queries; `src/App.tsx`, local workspace persistence and tests.
 - **Risks/dependencies:** user curation must survive rediscovery/index refresh; summaries must not claim facts absent from indexed evidence.
 - **Acceptance:** stable project identity across rescans; saved membership and names survive restart; merge/split/pin are reversible and tested; updates do not erase user curation; activity is explicitly observed data.
-- **Tests/manual:** deterministic project file sets, persistence and mutation tests, UI workflow validation.
+- **Tests/manual:** deterministic project file sets, API/storage persistence and mutation tests pass; Windows UI/restart workflow remains.
 
 ### 9. Memory Time Machine — In progress
 
 - **Baseline:** observed local events, sessions, grouped views, heatmap, retention, reopen indexed files.
-- **Completed in this pass:** watched in-folder file moves now produce one persisted activity event with source and destination paths; privacy opt-out and retention are covered by tests.
-- **Remaining:** directory move association, session quality and navigation review, retention/privacy validation on Windows, and clearly bounded historical claims.
+- **Completed in this pass:** in-folder moves produce one event; cross-watched-folder moves pair in either watcher order when a unique content hash supports identity; ambiguous same-content copies are not guessed. Privacy opt-out and retention remain covered by tests.
+- **Remaining:** directory move association, session quality/navigation review, Windows retention/privacy validation, and clearly bounded historical claims.
 - **Likely files:** watcher, storage/activity migrations, main API, renderer timeline and tests.
 - **Risks/dependencies:** event delivery differs by filesystem; no historical contents should be inferred where only metadata events were retained.
-- **Acceptance:** retention deletes only expired activity records; disabled tracking stops collection; in-folder file moves preserve both observed paths; sessions link only observed events and current indexed files; unavailable history is clearly stated.
-- **Tests/manual:** automated retention, privacy opt-out and in-folder move-pair tests pass; Windows timeline/navigation checks remain.
+- **Acceptance:** retention deletes only expired activity records; disabled tracking stops collection; evidence-supported in-folder/cross-folder moves preserve both observed paths; sessions link only observed events and current indexed files; unavailable history is clearly stated.
+- **Tests/manual:** automated retention, privacy opt-out, both cross-folder event orders, ambiguous duplicate rejection, and in-folder move-pair tests pass; Windows timeline/navigation checks remain.
 
 ### 10. Document Version Intelligence — In progress
 

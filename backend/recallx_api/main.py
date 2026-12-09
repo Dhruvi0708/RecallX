@@ -62,6 +62,7 @@ from recallx_api.storage import (
     clear_visual_embeddings, clear_media_transcripts,
     video_files_to_index, video_index_totals, save_video_frame_index, video_frame_embedding_search,
     get_video_frame_interval, set_video_frame_interval,
+    save_curated_projects, get_curated_projects,
     list_managed_imports, managed_import_by_hash, managed_import_item_hashes,
     create_managed_import, managed_import, delete_managed_import,
 )
@@ -122,6 +123,10 @@ class ImportConfirmRequest(BaseModel):
 
 class VideoSamplingRequest(BaseModel):
     interval_seconds: int = Field(ge=5, le=120)
+
+
+class CuratedProjectsRequest(BaseModel):
+    projects: list[dict[str, object]] = Field(max_length=200)
 
 
 class AnswerTurn(BaseModel):
@@ -1308,6 +1313,19 @@ def discover_projects() -> list[dict[str, object]]:
         } for event in recent_events if (str(event["folder_id"]), str(event["relative_path"]).replace("\\", "/")) in member_locations or
             (event.get("related_path") and (str(event["folder_id"]), str(event["related_path"]).replace("\\", "/")) in member_locations)][:8]
     return sorted(projects, key=lambda item: str(item["updated_at"]), reverse=True)[:100]
+
+
+@app.get("/api/projects/curated", tags=["project discovery"])
+def list_curated_projects() -> list[dict[str, object]]:
+    return get_curated_projects()
+
+
+@app.put("/api/projects/curated", tags=["project discovery"])
+def replace_curated_projects(request: CuratedProjectsRequest) -> list[dict[str, object]]:
+    try:
+        return save_curated_projects(request.projects)
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
 
 
 @app.get("/api/discover/activity", tags=["memory time machine"])

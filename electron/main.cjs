@@ -483,6 +483,17 @@ ipcMain.handle('recallx:discover', async (event, section) => {
   return callLocalApi(`/api/discover/${routes[section]}`)
 })
 
+ipcMain.handle('recallx:projects-curated-list', async event => {
+  assertTrustedSender(event)
+  return callLocalApi('/api/projects/curated')
+})
+
+ipcMain.handle('recallx:projects-curated-save', async (event, projects) => {
+  assertTrustedSender(event)
+  if (!Array.isArray(projects) || projects.length > 200) throw new Error('Choose up to 200 saved workspaces.')
+  return callLocalApi('/api/projects/curated', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ projects }) })
+})
+
 ipcMain.handle('recallx:import-select', async (event, kind) => {
   assertTrustedSender(event)
   if (!['bookmarks', 'email'].includes(kind)) throw new Error('Choose bookmarks or email imports.')

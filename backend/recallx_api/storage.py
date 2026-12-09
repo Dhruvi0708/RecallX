@@ -390,6 +390,27 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 END;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (23, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 24:
+            connection.executescript("""
+                CREATE TABLE curated_projects (
+                    id TEXT PRIMARY KEY, name TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE curated_project_members (
+                    project_id TEXT NOT NULL REFERENCES curated_projects(id) ON DELETE CASCADE,
+                    file_id INTEGER NOT NULL, content_hash TEXT, folder_id TEXT, relative_path TEXT NOT NULL,
+                    name TEXT NOT NULL, included INTEGER NOT NULL CHECK(included IN (0,1)),
+                    PRIMARY KEY(project_id,file_id,included)
+                );
+                CREATE INDEX curated_project_members_hash ON curated_project_members(content_hash);
+                INSERT INTO schema_migrations(version, applied_at) VALUES (24, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
+        if current < 25:
+            connection.executescript("""
+                ALTER TABLE activity_events ADD COLUMN content_hash TEXT;
+                CREATE INDEX activity_events_content_hash ON activity_events(content_hash, observed_at DESC) WHERE content_hash IS NOT NULL;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (25, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -1175,7 +1196,7 @@ def explore_files(limit: int = 800) -> list[dict[str, object]]:
     } for row in rows]
 
 
-def record_activity_event(folder_id: str, relative_path: str, event_type: str) -> None:
+def record_activity_event(folder_id: str, relative_path: str, event_type: str, content_hash: str | None = None) -> None:
     if event_type not in {"created", "modified", "deleted"}:
         return
     with _connect() as connection:
@@ -1183,10 +1204,47 @@ def record_activity_event(folder_id: str, relative_path: str, event_type: str) -
         if settings.get("activity_tracking", "true") != "true":
             return
         retention_days = max(1, min(3650, int(settings.get("activity_retention_days", "90"))))
-        connection.execute(
-            "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at) VALUES (?, ?, ?, ?)",
-            (folder_id, relative_path.replace("\\", "/"), event_type, _utc_now()),
-        )
+        normalized_path = relative_path.replace("\\", "/")
+        now = _utc_now()
+        paired = False
+        if content_hash and event_type in {"created", "deleted"}:
+            # Only infer a cross-root move when the exact content hash is unique in the
+            # current index. Identical copies are deliberately left as create/delete.
+            current = connection.execute("SELECT id,folder_id,relative_path FROM files WHERE content_hash=?", (content_hash,)).fetchall()
+            if len(current) == 1:
+                destination = current[0]
+                if event_type == "deleted" and str(destination["folder_id"]) != folder_id:
+                    previous = connection.execute(
+                        "SELECT id FROM activity_events WHERE content_hash=? AND event_type='created' AND folder_id<>? AND observed_at>=? ORDER BY observed_at DESC LIMIT 1",
+                        (content_hash, folder_id, (datetime.now(timezone.utc) - timedelta(seconds=45)).isoformat()),
+                    ).fetchone()
+                    if previous:
+                        connection.execute(
+                            "UPDATE activity_events SET folder_id=?,relative_path=?,event_type='moved',related_path=?,observed_at=? WHERE id=?",
+                            (str(destination["folder_id"]), str(destination["relative_path"]), normalized_path, now, int(previous["id"])),
+                        )
+                    else:
+                        connection.execute(
+                            "INSERT INTO activity_events(folder_id,relative_path,event_type,observed_at,related_path,content_hash) VALUES (?,?, 'moved',?,?,?)",
+                            (str(destination["folder_id"]), str(destination["relative_path"]), now, normalized_path, content_hash),
+                        )
+                    paired = True
+                elif event_type == "created":
+                    previous = connection.execute(
+                        "SELECT id,folder_id,relative_path FROM activity_events WHERE content_hash=? AND event_type='deleted' AND observed_at>=? ORDER BY observed_at DESC LIMIT 1",
+                        (content_hash, (datetime.now(timezone.utc) - timedelta(seconds=45)).isoformat()),
+                    ).fetchone()
+                    if previous and str(previous["folder_id"]) != folder_id:
+                        connection.execute(
+                            "UPDATE activity_events SET folder_id=?,relative_path=?,event_type='moved',related_path=?,observed_at=? WHERE id=?",
+                            (folder_id, normalized_path, str(previous["relative_path"]), now, int(previous["id"])),
+                        )
+                        paired = True
+        if not paired:
+            connection.execute(
+                "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at, content_hash) VALUES (?, ?, ?, ?, ?)",
+                (folder_id, normalized_path, event_type, now, content_hash),
+            )
         connection.execute(
             "DELETE FROM activity_events WHERE observed_at<? OR id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)",
             ((datetime.now(timezone.utc) - timedelta(days=retention_days)).isoformat(),),
@@ -1620,6 +1678,115 @@ def delete_managed_import(import_id: str) -> dict[str, object] | None:
             return None
         connection.execute("DELETE FROM managed_imports WHERE id=?", (import_id,))
     return dict(row)
+
+
+def save_curated_projects(projects: list[dict[str, object]]) -> list[dict[str, object]]:
+    if len(projects) > 200:
+        raise ValueError("A maximum of 200 curated projects can be saved.")
+    now = _utc_now()
+    valid_ids: set[str] = set()
+    with _connect() as connection:
+        for project in projects:
+            project_id = str(project.get("id", ""))
+            name = str(project.get("name", "")).strip()[:80]
+            if not re.fullmatch(r"[\w.:-]{1,120}", project_id, re.UNICODE) or not name:
+                raise ValueError("Each saved project needs a valid id and a nonempty name.")
+            raw_members, raw_excluded = project.get("members", []), project.get("excluded", [])
+            if not isinstance(raw_members, list) or not isinstance(raw_excluded, list):
+                raise ValueError("Workspace member and exclusion lists must be arrays of file ids.")
+            members = list(dict.fromkeys(item for item in raw_members if type(item) is int and item > 0))[:2000]
+            excluded = [item for item in dict.fromkeys(item for item in raw_excluded if type(item) is int and item > 0) if item not in members][:2000]
+            valid_ids.add(project_id)
+            connection.execute(
+                "INSERT INTO curated_projects(id,name,pinned,created_at,updated_at) VALUES (?,?,?,?,?) "
+                "ON CONFLICT(id) DO UPDATE SET name=excluded.name,pinned=excluded.pinned,updated_at=excluded.updated_at",
+                (project_id, name, int(bool(project.get("pinned"))), now, now),
+            )
+            old_members = connection.execute("SELECT * FROM curated_project_members WHERE project_id=?", (project_id,)).fetchall()
+            connection.execute("DELETE FROM curated_project_members WHERE project_id=?", (project_id,))
+            all_rows: list[tuple[str, int]] = [(project_id, member) for member in members] + [(project_id, member) for member in excluded]
+            for batch_start in range(0, len(all_rows), 400):
+                batch = all_rows[batch_start:batch_start + 400]
+                ids = [row[1] for row in batch]
+                if not ids: continue
+                marks = ",".join("?" for _ in ids)
+                found = {int(row["id"]): row for row in connection.execute(
+                    f"SELECT id,content_hash,folder_id,relative_path,name FROM files WHERE id IN ({marks})", ids)}
+                values = []
+                for _pid, file_id in batch:
+                    source = found.get(file_id)
+                    is_included = int(file_id in members)
+                    values.append((project_id, file_id, str(source["content_hash"]) if source and source["content_hash"] else None,
+                                   str(source["folder_id"]) if source else None, str(source["relative_path"]) if source else "",
+                                   str(source["name"]) if source else f"Missing file {file_id}", is_included))
+                connection.executemany(
+                    "INSERT OR REPLACE INTO curated_project_members(project_id,file_id,content_hash,folder_id,relative_path,name,included) VALUES (?,?,?,?,?,?,?)", values)
+            requested_ids = set(members) | set(excluded)
+            for previous in old_members:
+                if int(previous["file_id"]) in requested_ids:
+                    continue
+                resolved_by_hash = False
+                if previous["content_hash"]:
+                    hash_count = connection.execute("SELECT COUNT(*) FROM files WHERE content_hash=?", (previous["content_hash"],)).fetchone()[0]
+                    resolved_by_hash = hash_count == 1
+                else:
+                    path_match = connection.execute(
+                        "SELECT 1 FROM files WHERE folder_id IS ? AND lower(replace(relative_path,char(92),'/'))=lower(replace(?,char(92),'/')) LIMIT 1",
+                        (previous["folder_id"], previous["relative_path"]),
+                    ).fetchone()
+                    resolved_by_hash = path_match is not None
+                if not resolved_by_hash:
+                    connection.execute(
+                        "INSERT INTO curated_project_members(project_id,file_id,content_hash,folder_id,relative_path,name,included) VALUES (?,?,?,?,?,?,?)",
+                        (project_id, previous["file_id"], previous["content_hash"], previous["folder_id"], previous["relative_path"], previous["name"], previous["included"]),
+                    )
+        if valid_ids:
+            marks = ",".join("?" for _ in valid_ids)
+            connection.execute(f"DELETE FROM curated_projects WHERE id NOT IN ({marks})", tuple(valid_ids))
+        else:
+            connection.execute("DELETE FROM curated_projects")
+    return get_curated_projects()
+
+
+def get_curated_projects() -> list[dict[str, object]]:
+    with _connect() as connection:
+        projects = connection.execute("SELECT id,name,pinned,created_at,updated_at FROM curated_projects ORDER BY pinned DESC,updated_at DESC").fetchall()
+        members = connection.execute("SELECT * FROM curated_project_members ORDER BY project_id,file_id").fetchall()
+        files = connection.execute("SELECT id,content_hash,folder_id,relative_path,name FROM files").fetchall()
+    by_id = {int(row["id"]): row for row in files}
+    by_hash: dict[str, list[sqlite3.Row]] = {}
+    by_path: dict[tuple[str | None, str], sqlite3.Row] = {}
+    for row in files:
+        if row["content_hash"]: by_hash.setdefault(str(row["content_hash"]), []).append(row)
+        by_path[(str(row["folder_id"]) if row["folder_id"] else None, str(row["relative_path"]).replace("\\", "/").casefold())] = row
+    by_project: dict[str, list[sqlite3.Row]] = {}
+    for row in members: by_project.setdefault(str(row["project_id"]), []).append(row)
+    output = []
+    for project in projects:
+        included: list[int] = []
+        excluded: list[int] = []
+        missing: list[str] = []
+        for member in by_project.get(str(project["id"]), []):
+            current = by_id.get(int(member["file_id"]))
+            if current is not None:
+                if member["content_hash"] and str(current["content_hash"] or "") != str(member["content_hash"]):
+                    current = None
+                elif not member["content_hash"] and (str(current["folder_id"] or "") != str(member["folder_id"] or "") or
+                        str(current["relative_path"]).replace("\\", "/").casefold() != str(member["relative_path"]).replace("\\", "/").casefold()):
+                    current = None
+            if current is None and member["content_hash"]:
+                candidates = by_hash.get(str(member["content_hash"]), [])
+                current = candidates[0] if len(candidates) == 1 else None
+            if current is None and not member["content_hash"]:
+                current = by_path.get((str(member["folder_id"]) if member["folder_id"] else None, str(member["relative_path"]).replace("\\", "/").casefold()))
+            if current is None:
+                missing.append(str(member["name"]))
+            elif int(member["included"]): included.append(int(current["id"]))
+            else: excluded.append(int(current["id"]))
+        output.append({"id": str(project["id"]), "name": str(project["name"]), "pinned": bool(project["pinned"]),
+                       "members": list(dict.fromkeys(included)), "excluded": list(dict.fromkeys(excluded)),
+                       "missing_members": missing, "created_at": str(project["created_at"]), "updated_at": str(project["updated_at"])})
+    return output
 
 
 def reset_local_index() -> None:

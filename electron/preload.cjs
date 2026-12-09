@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('recallx', {
   savePreferences: preferences => ipcRenderer.invoke('recallx:save-preferences', preferences),
   getTimeline: filters => ipcRenderer.invoke('recallx:get-timeline', filters),
   discover: section => ipcRenderer.invoke('recallx:discover', section),
+  getCuratedProjects: () => ipcRenderer.invoke('recallx:projects-curated-list'),
+  saveCuratedProjects: projects => ipcRenderer.invoke('recallx:projects-curated-save', projects),
   selectImportSource: kind => ipcRenderer.invoke('recallx:import-select', kind),
   previewImport: source => ipcRenderer.invoke('recallx:import-preview', source),
   confirmImport: previewId => ipcRenderer.invoke('recallx:import-confirm', previewId),

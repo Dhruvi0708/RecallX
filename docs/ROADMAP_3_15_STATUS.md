@@ -48,15 +48,15 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 ## 8. Automatic Project Discovery — substantially implemented
 
-**Working:** local folder-based and cross-folder topic clusters with summaries, recent-file ordering, and activity dates; saved workspaces with editable names, file membership, pinning, merge/split controls, and Markdown summary export are stored on this device.
+**Working:** local folder-based and cross-folder topic clusters with summaries, recent-file ordering, and activity dates; saved workspace names, pins, included/excluded membership, merge/split controls, and Markdown summary export persist in the local SQLite database. Saved member references reconnect after a move/re-index when a unique content hash matches; unresolved references are shown instead of silently discarded. New automatically discovered files join by default unless explicitly excluded.
 
-**Remaining:** richer model-based semantic clustering, a dedicated per-project activity stream, and automatic inclusion of newly indexed project files. Merge/split and summary export operate on indexed project files available in the current discovery view. Cross-folder clusters use local topic overlap.
+**Remaining:** richer model-based semantic clustering and a dedicated per-project activity stream. Generated clusters are recomputed from the current index; cross-folder clusters use local topic overlap. Windows restart and curation interaction validation is pending.
 
 ## 9. Memory Time Machine — substantially implemented
 
-**Working:** observed local file changes with created/modified/deleted counts, session grouping, daily/weekly/monthly activity views, a six-month heatmap, retention and opt-out controls, session search, concise activity summaries, and reopening indexed files from a selected activity period.
+**Working:** observed local file changes with created/modified/deleted counts, session grouping, daily/weekly/monthly activity views, a six-month heatmap, retention and opt-out controls, session search, concise activity summaries, and reopening indexed files from a selected activity period. Cross-watched-folder moves are paired when a unique content hash proves identity, in either watcher event order; ambiguous identical copies are not inferred as moves.
 
-**Remaining:** reconstructing a full project state as it existed on a selected date. Reopening a period is limited to up to 40 still-indexed files; historical data only exists from when tracking was enabled.
+**Remaining:** reconstructing a full project state as it existed on a selected date, and Windows verification of cross-root and directory moves. Reopening a period is limited to up to 40 still-indexed files; historical data only exists from when tracking was enabled.
 
 ## 10. Document Version Intelligence — substantially implemented
 

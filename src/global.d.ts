@@ -178,6 +178,11 @@ interface RecallXProject {
   activity?: Array<{ event_type: string; observed_at: string; relative_path: string; related_path?: string | null; file_id: number | null }>
 }
 
+interface RecallXSavedProject {
+  id: string; name: string; pinned?: boolean; members: number[]; excluded?: number[]; missing_members?: string[];
+  created_at?: string; updated_at?: string
+}
+
 interface RecallXManagedImport {
   id: string; kind: 'bookmarks' | 'email'; source_name: string; source_hash: string; root_path: string;
   folder_id: string | null; scan_id: string | null; record_count: number; created_at: string;
@@ -282,6 +287,8 @@ interface RecallXDesktopBridge {
   savePreferences: (preferences: RecallXPreferences) => Promise<RecallXPreferences>
   getTimeline: (filters: RecallXTimelineFilters) => Promise<RecallXSearchResult[]>
   discover(section: 'screenshots' | 'graph' | 'projects' | 'activity' | 'versions' | 'declutter' | 'rediscovery' | 'favorites'): Promise<RecallXDiscoverPayload>
+  getCuratedProjects(): Promise<RecallXSavedProject[]>
+  saveCuratedProjects(projects: RecallXSavedProject[]): Promise<RecallXSavedProject[]>
   selectImportSource(kind: 'bookmarks' | 'email'): Promise<string | null>
   previewImport(source: { kind: 'bookmarks' | 'email'; path: string }): Promise<RecallXImportPreview>
   confirmImport(previewId: string): Promise<{ duplicate: boolean; import?: RecallXManagedImport; scan?: RecallXScan; skipped_duplicates?: number }>

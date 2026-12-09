@@ -263,10 +263,11 @@ class FolderWatcher:
         root = Path(root_text)
         target = root / relative
         if kind in {"delete", "move_delete"}:
-            existed = any(path.replace("\\", "/").casefold() == relative.casefold() for path in indexed_file_metadata(folder_id))
+            metadata = indexed_file_metadata(folder_id)
+            prior = next((item for path, item in metadata.items() if path.replace("\\", "/").casefold() == relative.casefold()), None)
             remove_watched_path(folder_id, relative, recursive=is_directory)
-            if existed and kind == "delete":
-                record_activity_event(folder_id, relative, "deleted")
+            if prior and kind == "delete":
+                record_activity_event(folder_id, relative, "deleted", str(prior.get("content_hash") or "") or None)
             return
         if is_directory and kind == "sync_tree":
             if not target.is_dir():
@@ -295,7 +296,7 @@ class FolderWatcher:
                         upsert_watched_file(folder_id, item)
                         relative_file = str(item["relative_path"]).replace("\\", "/").casefold()
                         seen.add(relative_file)
-                        record_activity_event(folder_id, relative_file, "modified" if relative_file in known else "created")
+                        record_activity_event(folder_id, relative_file, "modified" if relative_file in known else "created", str(item.get("content_hash") or "") or None)
             target_prefix = target.relative_to(root).as_posix().replace("\\", "/").strip("/").casefold()
             if target_prefix == ".":
                 target_prefix = ""
@@ -310,7 +311,7 @@ class FolderWatcher:
         if item:
             upsert_watched_file(folder_id, item)
             if kind != "move_sync":
-                record_activity_event(folder_id, relative, "modified" if existed else "created")
+                record_activity_event(folder_id, relative, "modified" if existed else "created", str(item.get("content_hash") or "") or None)
         else:
             remove_watched_path(folder_id, relative)
 
