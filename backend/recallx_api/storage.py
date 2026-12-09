@@ -368,6 +368,28 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE UNIQUE INDEX managed_import_item_unique ON managed_import_items(record_hash);
                 INSERT INTO schema_migrations(version, applied_at) VALUES (22, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 23:
+            connection.executescript("""
+                CREATE TABLE video_frame_index (
+                    file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+                    model_name TEXT NOT NULL, source_hash TEXT NOT NULL,
+                    sampling_interval INTEGER NOT NULL, frame_count INTEGER NOT NULL DEFAULT 0,
+                    status TEXT NOT NULL, updated_at TEXT NOT NULL
+                );
+                CREATE TABLE video_frame_embeddings (
+                    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+                    timestamp_seconds REAL NOT NULL, model_name TEXT NOT NULL, source_hash TEXT NOT NULL,
+                    dimensions INTEGER NOT NULL, embedding BLOB NOT NULL, updated_at TEXT NOT NULL,
+                    PRIMARY KEY(file_id, timestamp_seconds)
+                ) WITHOUT ROWID;
+                CREATE INDEX video_frame_embeddings_model ON video_frame_embeddings(model_name, file_id);
+                CREATE TRIGGER files_video_artifacts_invalidated AFTER UPDATE OF content_hash ON files
+                WHEN old.content_hash IS NOT new.content_hash BEGIN
+                    DELETE FROM video_frame_embeddings WHERE file_id=new.id;
+                    DELETE FROM video_frame_index WHERE file_id=new.id;
+                END;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (23, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -1727,7 +1749,116 @@ def set_local_model_preference(name: str, enabled: bool) -> None:
 def clear_visual_embeddings() -> None:
     with _connect() as connection:
         connection.execute("DELETE FROM visual_embeddings")
+        connection.execute("DELETE FROM video_frame_embeddings")
+        connection.execute("DELETE FROM video_frame_index")
     set_local_model_preference("visual_search_enabled", False)
+
+
+def get_video_frame_interval() -> int:
+    with _connect() as connection:
+        row = connection.execute("SELECT value FROM user_settings WHERE key='video_frame_interval_seconds'").fetchone()
+    try: value = int(row[0]) if row else 10
+    except (TypeError, ValueError): value = 10
+    return value if value in {5, 10, 15, 20, 30, 60, 120} else 10
+
+
+def set_video_frame_interval(seconds: int) -> int:
+    if seconds not in {5, 10, 15, 20, 30, 60, 120}:
+        raise ValueError("Choose a supported video sampling interval.")
+    with _connect() as connection:
+        connection.execute("INSERT INTO user_settings(key,value) VALUES ('video_frame_interval_seconds',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(seconds),))
+    return seconds
+
+
+def video_files_to_index(model_name: str, sampling_interval: int, after_file_id: int = 0, limit: int = 4) -> list[dict[str, object]]:
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id,f.folder_id,d.name AS folder_name,d.path AS folder_path,f.relative_path,f.name,f.extension,f.size_bytes,f.modified_at,f.content_hash "
+            "FROM files f JOIN folders d ON d.id=f.folder_id LEFT JOIN video_frame_index v ON v.file_id=f.id "
+            "WHERE f.extension IN ('MP4','WEBM','MOV','MKV','AVI') AND f.content_hash IS NOT NULL AND f.id>? "
+            "AND (v.file_id IS NULL OR v.source_hash<>f.content_hash OR v.model_name<>? OR v.sampling_interval<>?) ORDER BY f.id LIMIT ?",
+            (after_file_id, model_name, sampling_interval, max(1, min(limit, 8))),
+        ).fetchall()
+    return [{"file_id": int(row["id"]), "folder_id": str(row["folder_id"]), "folder_name": str(row["folder_name"]),
+             "folder_path": str(row["folder_path"]), "relative_path": str(row["relative_path"]), "name": str(row["name"]),
+             "extension": str(row["extension"]), "size_bytes": int(row["size_bytes"]), "modified_at": str(row["modified_at"]),
+             "path": str(Path(row["folder_path"]) / str(row["relative_path"])), "source_hash": str(row["content_hash"])} for row in rows]
+
+
+def video_index_totals(model_name: str, sampling_interval: int) -> dict[str, int]:
+    with _connect() as connection:
+        total = int(connection.execute("SELECT COUNT(*) FROM files WHERE extension IN ('MP4','WEBM','MOV','MKV','AVI') AND content_hash IS NOT NULL").fetchone()[0])
+        indexed = int(connection.execute(
+            "SELECT COUNT(*) FROM video_frame_index v JOIN files f ON f.id=v.file_id WHERE v.model_name=? AND v.sampling_interval=? AND v.source_hash=f.content_hash AND v.status='complete'",
+            (model_name, sampling_interval),
+        ).fetchone()[0])
+    return {"indexed_files": indexed, "total_files": total, "pending_files": max(0, total - indexed)}
+
+
+def save_video_frame_index(file_id: int, source_hash: str, model_name: str, sampling_interval: int, frames: list[tuple[float, object]]) -> bool:
+    import numpy as np
+    encoded = []
+    for seconds, vector in frames:
+        values = np.asarray(vector, dtype="<f4").reshape(-1)
+        if values.size != 512 or not np.isfinite(values).all():
+            raise ValueError("The visual encoder returned an invalid video-frame embedding.")
+        norm = float(np.linalg.norm(values))
+        if norm <= 1e-12:
+            continue
+        values /= norm
+        encoded.append((max(0.0, float(seconds)), values.tobytes()))
+    with _connect() as connection:
+        current = connection.execute("SELECT content_hash,extension FROM files WHERE id=?", (file_id,)).fetchone()
+        if current is None or current["content_hash"] != source_hash or str(current["extension"]).upper() not in {"MP4","WEBM","MOV","MKV","AVI"}:
+            return False
+        connection.execute("DELETE FROM video_frame_embeddings WHERE file_id=?", (file_id,))
+        connection.execute("DELETE FROM video_frame_index WHERE file_id=?", (file_id,))
+        connection.executemany(
+            "INSERT INTO video_frame_embeddings(file_id,timestamp_seconds,model_name,source_hash,dimensions,embedding,updated_at) VALUES (?,?,?,?,512,?,?)",
+            [(file_id, seconds, model_name, source_hash, vector, _utc_now()) for seconds, vector in encoded],
+        )
+        connection.execute("INSERT INTO video_frame_index(file_id,model_name,source_hash,sampling_interval,frame_count,status,updated_at) VALUES (?,?,?,?,?,'complete',?)",
+                           (file_id, model_name, source_hash, sampling_interval, len(encoded), _utc_now()))
+    return True
+
+
+def video_frame_embedding_search(model_name: str, query_vector: object, **filters: object) -> list[dict[str, object]]:
+    import numpy as np
+    query = np.asarray(query_vector, dtype=np.float32).reshape(-1)
+    if query.size != 512 or not np.isfinite(query).all():
+        raise ValueError("The visual query encoder returned an invalid embedding.")
+    params: list[object] = [model_name]
+    conditions = ["v.model_name=?", "v.source_hash=f.content_hash"]
+    for field, value, op in (("f.folder_id", filters.get("folder_id"), "="), ("f.modified_at", filters.get("modified_after"), ">="),
+                              ("f.modified_at", filters.get("modified_before"), "<="), ("f.size_bytes", filters.get("min_size"), ">="),
+                              ("f.size_bytes", filters.get("max_size"), "<="), ("f.extension", filters.get("extension"), "=")):
+        if value is not None:
+            conditions.append(f"{field}{op}?"); params.append(str(value).upper() if field == "f.extension" else value)
+    if filters.get("file_ids"):
+        ids = list(filters["file_ids"])
+        if len(ids) > 100: ids = ids[:100]
+        conditions.append("f.id IN (" + ",".join("?" for _ in ids) + ")"); params.extend(ids)
+    with _connect() as connection:
+        rows = connection.execute(
+            "SELECT f.id,f.folder_id,d.name AS folder_name,f.name,f.relative_path,f.extension,f.size_bytes,f.modified_at,f.text_content,v.timestamp_seconds,v.dimensions,v.embedding "
+            "FROM video_frame_embeddings v JOIN files f ON f.id=v.file_id JOIN folders d ON d.id=f.folder_id WHERE " + " AND ".join(conditions), params,
+        ).fetchall()
+    query /= max(1e-12, float(np.linalg.norm(query)))
+    best: dict[int, dict[str, object]] = {}
+    for row in rows:
+        vector = np.frombuffer(row["embedding"], dtype="<f4")
+        if len(vector) != int(row["dimensions"]): continue
+        score = float(np.dot(query, vector) / max(1e-12, float(np.linalg.norm(vector))))
+        file_id = int(row["id"])
+        if file_id not in best or score > float(best[file_id]["score"]):
+            seconds = max(0, int(float(row["timestamp_seconds"])))
+            stamp = f"{seconds // 60:02d}:{seconds % 60:02d}"
+            best[file_id] = {"file_id": file_id, "folder_id": row["folder_id"], "folder_name": row["folder_name"],
+                "name": row["name"], "relative_path": row["relative_path"], "extension": row["extension"],
+                "category": "Document", "size_bytes": row["size_bytes"], "modified_at": row["modified_at"],
+                "snippet": f"Visual match at {stamp}", "score": round(score, 5), "match_type": "visual",
+                "match_reasons": ["Video frame matches your visual search"], "source_references": [f"Frame at {stamp}"]}
+    return sorted(best.values(), key=lambda item: float(item["score"]), reverse=True)[:100]
 
 
 def clear_media_transcripts() -> None:

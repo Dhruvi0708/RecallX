@@ -311,6 +311,12 @@ ipcMain.handle('recallx:visual-index-start', async event => {
   return callLocalApi('/api/visual/index', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: !state.visual_model.downloaded }) })
 })
 
+ipcMain.handle('recallx:video-sampling-set', async (event, intervalSeconds) => {
+  assertTrustedSender(event)
+  if (![5, 10, 15, 20, 30, 60, 120].includes(intervalSeconds)) throw new Error('Choose a supported frame sampling interval.')
+  return callLocalApi('/api/visual/video-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ interval_seconds: intervalSeconds }) })
+})
+
 ipcMain.handle('recallx:visual-index-job', async (event, jobId) => {
   assertTrustedSender(event)
   if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid visual search job.')

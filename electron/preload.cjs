@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('recallx', {
   getPrivacyModels: () => ipcRenderer.invoke('recallx:privacy-models'),
   clearPrivacyModel: () => ipcRenderer.invoke('recallx:privacy-clear-model'),
   startVisualIndex: () => ipcRenderer.invoke('recallx:visual-index-start'),
+  setVideoSamplingInterval: intervalSeconds => ipcRenderer.invoke('recallx:video-sampling-set', intervalSeconds),
   getVisualIndexJob: jobId => ipcRenderer.invoke('recallx:visual-index-job', jobId),
   cancelVisualIndex: jobId => ipcRenderer.invoke('recallx:visual-index-cancel', jobId),
   removeVisualModel: () => ipcRenderer.invoke('recallx:visual-model-remove'),

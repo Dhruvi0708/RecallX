@@ -18,6 +18,8 @@ from collections import Counter, defaultdict
 import hmac
 import importlib.util
 import logging
+import math
+import tempfile
 from typing import Literal
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +60,8 @@ from recallx_api.storage import (
     visual_index_totals, save_visual_embedding, visual_embedding_search, transcription_files_to_index,
     transcription_index_totals, save_media_transcript, media_transcript,
     clear_visual_embeddings, clear_media_transcripts,
+    video_files_to_index, video_index_totals, save_video_frame_index, video_frame_embedding_search,
+    get_video_frame_interval, set_video_frame_interval,
     list_managed_imports, managed_import_by_hash, managed_import_item_hashes,
     create_managed_import, managed_import, delete_managed_import,
 )
@@ -114,6 +118,10 @@ class ImportPreviewRequest(BaseModel):
 
 class ImportConfirmRequest(BaseModel):
     preview_id: str = Field(min_length=32, max_length=64)
+
+
+class VideoSamplingRequest(BaseModel):
+    interval_seconds: int = Field(ge=5, le=120)
 
 
 class AnswerTurn(BaseModel):
@@ -293,7 +301,8 @@ def _queue_enabled_model_refresh() -> None:
             if not active:
                 job_id = uuid.uuid4().hex
                 totals = visual_index_totals(CLIP_INDEX_MODEL)
-                _visual_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Refreshing new images", "indexed_files": totals["indexed_files"], "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(), "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event()}
+                video = video_index_totals(CLIP_INDEX_MODEL, get_video_frame_interval())
+                _visual_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Refreshing new images and video scenes", "indexed_files": totals["indexed_files"] + video["indexed_files"], "total_files": totals["total_files"] + video["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(), "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event()}
                 threading.Thread(target=_run_visual_index, args=(job_id, False), daemon=True, name="recallx-visual-refresh").start()
     if preferences.get("transcription_enabled") and transcription.model_is_downloaded() and importlib.util.find_spec("faster_whisper"):
         with _transcription_jobs_lock:
@@ -365,7 +374,11 @@ def _run_visual_index(job_id: str, confirmed_download: bool) -> None:
         prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
         set_local_model_preference("visual_search_enabled", True)
         totals = visual_index_totals(CLIP_INDEX_MODEL)
-        job.update(status="indexing", phase="Indexing local images", total_files=totals["total_files"], indexed_files=totals["indexed_files"])
+        interval = get_video_frame_interval()
+        video_totals = video_index_totals(CLIP_INDEX_MODEL, interval)
+        total_files = int(totals["total_files"]) + int(video_totals["total_files"])
+        indexed_files = int(totals["indexed_files"]) + int(video_totals["indexed_files"])
+        job.update(status="indexing", phase="Indexing images and sampled video scenes", total_files=total_files, indexed_files=indexed_files)
         last_id = 0
         failed = 0
         while not cancel_event.is_set():
@@ -390,16 +403,84 @@ def _run_visual_index(job_id: str, confirmed_download: bool) -> None:
                 except Exception:
                     failed += 1
                 totals = visual_index_totals(CLIP_INDEX_MODEL)
-                job.update(indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+                video_totals = video_index_totals(CLIP_INDEX_MODEL, interval)
+                job.update(indexed_files=int(totals["indexed_files"]) + int(video_totals["indexed_files"]), total_files=int(totals["total_files"]) + int(video_totals["total_files"]), failed_files=failed)
+        if not cancel_event.is_set():
+            last_id = 0
+            while not cancel_event.is_set():
+                batch = video_files_to_index(CLIP_INDEX_MODEL, interval, last_id, limit=2)
+                if not batch: break
+                for item in batch:
+                    if cancel_event.is_set(): break
+                    last_id = int(item["file_id"])
+                    try:
+                        frames, interrupted = _embed_video_frames(item, interval, cancel_event)
+                        if interrupted: break
+                        save_video_frame_index(last_id, str(item["source_hash"]), CLIP_INDEX_MODEL, interval, frames)
+                    except Exception:
+                        save_video_frame_index(last_id, str(item["source_hash"]), CLIP_INDEX_MODEL, interval, [])
+                        failed += 1
+                    totals = visual_index_totals(CLIP_INDEX_MODEL)
+                    video_totals = video_index_totals(CLIP_INDEX_MODEL, interval)
+                    job.update(indexed_files=int(totals["indexed_files"]) + int(video_totals["indexed_files"]), total_files=int(totals["total_files"]) + int(video_totals["total_files"]), failed_files=failed)
         if cancel_event.is_set():
             job.update(status="cancelled", phase="Image indexing cancelled")
         else:
             totals = visual_index_totals(CLIP_INDEX_MODEL)
-            job.update(status="complete", phase="Image search is ready", indexed_files=totals["indexed_files"], total_files=totals["total_files"], failed_files=failed)
+            video_totals = video_index_totals(CLIP_INDEX_MODEL, interval)
+            job.update(status="complete", phase="Image and scene search is ready", indexed_files=int(totals["indexed_files"]) + int(video_totals["indexed_files"]), total_files=int(totals["total_files"]) + int(video_totals["total_files"]), failed_files=failed)
     except VisualDownloadCancelled:
         job.update(status="cancelled", phase="Model download cancelled")
     except Exception as error:
         job.update(status="failed", error=str(error)[:500], phase="Image indexing failed")
+
+
+def _embed_video_frames(item: dict[str, object], interval: int, cancel_event: threading.Event) -> tuple[list[tuple[float, object]], bool]:
+    import cv2
+    try:
+        if Path(str(item["path"])).stat().st_size > text_extraction.MAX_VIDEO_BYTES:
+            return [], False
+    except OSError:
+        return [], False
+    capture = cv2.VideoCapture(str(item["path"]))
+    if not capture.isOpened():
+        capture.release()
+        return [], False
+    frame_dir = database_path().parent / "temporary" / "video-frames"
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    frames: list[tuple[float, object]] = []
+    try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+        count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        if not math.isfinite(fps) or fps <= 0 or count <= 0: return [], False
+        duration = count / fps
+        if duration > 4 * 60 * 60: return [], False
+        step = max(interval, math.ceil(duration / 120))
+        for frame_number, seconds in enumerate(range(0, max(1, int(duration)), step)):
+            if frame_number >= 120: break
+            if cancel_event.is_set(): return [], True
+            capture.set(cv2.CAP_PROP_POS_MSEC, seconds * 1000)
+            ok, frame = capture.read()
+            if not ok or frame is None: continue
+            height, width = frame.shape[:2]
+            if width * height > text_extraction.MAX_IMAGE_PIXELS: continue
+            scale = min(1.0, 768 / max(width, height))
+            if scale < 1:
+                frame = cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+            temporary = frame_dir / f"{uuid.uuid4().hex}.jpg"
+            try:
+                if not cv2.imwrite(str(temporary), frame): continue
+                vector = clip_image_embedding(temporary)
+                frames.append((float(seconds), vector))
+            finally:
+                temporary.unlink(missing_ok=True)
+        return frames, False
+    finally:
+        capture.release()
+        try:
+            frame_dir.rmdir()
+        except OSError:
+            pass
 
 
 def _run_transcription_index(job_id: str, confirmed_download: bool) -> None:
@@ -478,15 +559,21 @@ def _visual_query_results(
     file_ids: list[int] | None = None, dominant_color: str | None = None,
 ) -> list[dict[str, object]]:
     preferences = get_local_model_preferences()
-    if not preferences["visual_search_enabled"] or not visual_models_available() or category not in {None, "Image"} or not query.strip():
+    if not preferences["visual_search_enabled"] or not visual_models_available() or category not in {None, "Image", "Document"} or not query.strip():
         return []
     try:
         prepare_clip_models(allow_download=False, threads=1 if get_runtime_preferences()["processing_mode"] == "quiet" else 2)
-        return visual_embedding_search(
-            CLIP_INDEX_MODEL, clip_text_embedding(query), folder_id, dominant_color=dominant_color,
-            modified_after=modified_after, modified_before=modified_before, min_size=min_size,
-            max_size=max_size, extension=extension, file_ids=file_ids,
-        )
+        vector = clip_text_embedding(query)
+        results = []
+        if category in {None, "Image"}:
+            results.extend(visual_embedding_search(CLIP_INDEX_MODEL, vector, folder_id, dominant_color=dominant_color,
+                modified_after=modified_after, modified_before=modified_before, min_size=min_size,
+                max_size=max_size, extension=extension, file_ids=file_ids))
+        if category in {None, "Document"} and dominant_color is None:
+            results.extend(video_frame_embedding_search(CLIP_INDEX_MODEL, vector, folder_id=folder_id,
+                modified_after=modified_after, modified_before=modified_before, min_size=min_size,
+                max_size=max_size, extension=extension, file_ids=file_ids))
+        return sorted(results, key=lambda item: float(item["score"]), reverse=True)[:100]
     except (OSError, ValueError, RuntimeError, ImportError):
         logger.exception("Optional local visual search was unavailable; keyword and meaning search continue.")
         return []
@@ -767,7 +854,9 @@ def get_local_model_storage() -> dict[str, object]:
             "visual_model": {"image_model": CLIP_IMAGE_MODEL, "text_model": CLIP_TEXT_MODEL,
                              "downloaded": visual_models_available(), "cache_path": str(visual_model_cache_path()),
                              "cache_bytes": visual_model_cache_bytes(), "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES,
-                             "enabled": preferences["visual_search_enabled"], **visual_totals},
+                             "enabled": preferences["visual_search_enabled"], "video_interval_seconds": get_video_frame_interval(),
+                             "video_indexed_files": video_index_totals(CLIP_INDEX_MODEL, get_video_frame_interval())["indexed_files"],
+                             "video_total_files": video_index_totals(CLIP_INDEX_MODEL, get_video_frame_interval())["total_files"], **visual_totals},
             "transcription_model": {"model_name": transcription.MODEL_NAME,
                                     "downloaded": transcription.model_is_downloaded(),
                                     "runtime_available": importlib.util.find_spec("faster_whisper") is not None,
@@ -807,11 +896,14 @@ def start_visual_index(request: LocalModelActionRequest, background_tasks: Backg
                 return {"job_id": str(active["job_id"])}
             job_id = uuid.uuid4().hex
             totals = visual_index_totals(CLIP_INDEX_MODEL)
+            video_totals = video_index_totals(CLIP_INDEX_MODEL, get_video_frame_interval())
             _visual_jobs[job_id] = {
                 "job_id": job_id, "status": "queued", "phase": "Queued", "indexed_files": totals["indexed_files"],
                 "total_files": totals["total_files"], "failed_files": 0, "downloaded_bytes": visual_model_cache_bytes(),
                 "total_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "error": None, "cancel_event": threading.Event(),
             }
+            _visual_jobs[job_id]["indexed_files"] += video_totals["indexed_files"]
+            _visual_jobs[job_id]["total_files"] += video_totals["total_files"]
     background_tasks.add_task(_run_visual_index, job_id, request.confirmed)
     return {"job_id": job_id}
 
@@ -819,9 +911,30 @@ def start_visual_index(request: LocalModelActionRequest, background_tasks: Backg
 @app.get("/api/visual/status", tags=["visual search"])
 def visual_search_status() -> dict[str, object]:
     totals = visual_index_totals(CLIP_INDEX_MODEL)
+    video = video_index_totals(CLIP_INDEX_MODEL, get_video_frame_interval())
     return {"model_name": CLIP_IMAGE_MODEL, "text_model_name": CLIP_TEXT_MODEL,
             "downloaded": visual_models_available(), "cache_bytes": visual_model_cache_bytes(),
-            "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES, **totals}
+            "approx_download_bytes": CLIP_APPROX_DOWNLOAD_BYTES, "video_interval_seconds": get_video_frame_interval(),
+            "video_indexed_files": video["indexed_files"], "video_total_files": video["total_files"], **totals}
+
+
+@app.put("/api/visual/video-settings", tags=["visual search"])
+def update_video_sampling(request: VideoSamplingRequest) -> dict[str, object]:
+    if request.interval_seconds != get_video_frame_interval():
+        with _visual_jobs_lock:
+            if any(job["status"] in {"queued", "downloading", "indexing", "cancelling"} for job in _visual_jobs.values()):
+                raise HTTPException(status_code=409, detail="Wait for current image and video indexing to finish before changing the sampling interval.")
+    try:
+        interval = set_video_frame_interval(request.interval_seconds)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    job_id = None
+    preferences = get_local_model_preferences()
+    if preferences.get("visual_search_enabled") and visual_models_available():
+        _queue_enabled_model_refresh()
+        with _visual_jobs_lock:
+            job_id = next((key for key, job in reversed(list(_visual_jobs.items())) if job["status"] in {"queued", "downloading", "indexing", "cancelling"}), None)
+    return {"interval_seconds": interval, "job_id": job_id}
 
 
 @app.get("/api/visual/index/{job_id}", tags=["visual search"])

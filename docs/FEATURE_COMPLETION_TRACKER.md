@@ -48,19 +48,20 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 | Synthetic search and real disk scan benchmarks | Passed on 2026-12-08 | 1k/10k/50k/100k synthetic search; 1k/10k real filesystem scans and unchanged rescans. Raw results: `docs/benchmarks/milestone1-2026-12-08.json` and `docs/benchmarks/milestone1-rescan-2026-12-08.json`; see `docs/BENCHMARKS.md` for values and top-100 metric caveat |
 | Windows manual validation | Pending | Exact steps, expected outcomes, failures, and troubleshooting in `docs/WINDOWS_MANUAL_TEST_GUIDE.md` |
 
-## Milestones 2 and 3 implementation pass — 2026-12-08
+## Milestones 2 and 3 implementation pass — 2026-12-09
 
 | Check | Result | Evidence / scope |
 |---|---|---|
-| `backend/.venv/Scripts/python.exe -m pytest -q` (run from `backend/`) | Passed: 83 tests | Includes bookmark/EML import preview, persistent duplicate detection, generated record materialization, end-to-end direct-handler indexing/search/removal, unsafe attachment exclusion, graph cache reuse/invalidation, and project identity after file movement. The attempted root-directory invocation failed collection because `recallx_api` was not on that invocation's import path; no test was removed, and the documented backend-directory invocation passed. |
-| `npm run build` | Passed | TypeScript and Vite production build; includes project activity and version move/group controls. |
+| `backend/.venv/Scripts/python.exe -m pytest -q` (run from `backend/`) | Passed: 86 tests | Complete backend suite includes managed import indexing/search/removal, video-frame storage/query/preview references, model/source invalidation, and existing scanner/search/graph/watcher regressions. |
+| `backend/.venv/Scripts/python.exe -m pytest tests/test_local_models.py -q` | Passed: 14 tests | Includes versioned video-frame persistence, CLIP query integration with mocked embeddings, source-hash invalidation, timestamp reference generation, interval preferences, frame limits, and cancellation. No real CLIP weights were used. |
+| `npm run build` | Passed | TypeScript and Vite production build with the project activity, version controls, managed import UI, configurable video sampling and timestamp-seeking video preview. |
 | `node --test electron/*.test.cjs src/*.test.mjs` | Passed: 11 tests | Existing file policy, shortcut, query interpretation and Quick Recall helper coverage. |
 | `node --check electron/main.cjs`; `node --check electron/preload.cjs`; Python `py_compile` for edited modules and verifier | Passed | Syntax checks only; they do not prove native integration or local model inference. |
 | Real model verification | Pending | Added offline-only `scripts/verify-local-models.py`. No model downloads were initiated and no actual CLIP or faster-whisper inference/quality/performance was measured in this environment. Windows instructions are in `docs/WINDOWS_MANUAL_TEST_GUIDE.md`. |
 
 ### Milestone 2 status
 
-**Not complete.** Managed bookmark and EML/MBOX imports now have an explicit native file picker, bounded preview, confirm/cancel states, duplicate source and message checks, generated searchable records, import history, scan progress/cancellation, and safe collection removal. Direct-handler integration tests verify both source types reach indexed search and removal. Native Windows UI and mailbox-scale behavior remain manual validation pending. Multi-frame video semantic embeddings and timestamp-linked retrieval are not implemented. Legacy `.doc/.ppt/.xls` text extraction is not implemented; dependency findings and packaging/security concerns are recorded in `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md`. Actual CLIP inference and real-device benchmarks remain pending.
+**Not complete.** Managed bookmark and EML/MBOX imports have an explicit native file picker, bounded preview, confirmation, duplicate-source and message checks, generated searchable records, history, scan progress/cancellation, and safe collection removal. Direct-handler integration tests verify both types through indexing, search and removal. Semantic video-frame indexing now reuses pinned CLIP with configurable 5–120 second sampling, 120-frame/video and four-hour duration caps, model/source-hash persistence/invalidation, cancellable background jobs, natural-language search results, and timestamp-linked video preview. Automated pipeline tests pass without real weights. Native Windows import/preview interactions, mailbox-scale behavior, actual CLIP retrieval and real-device benchmarks remain pending. Legacy `.doc/.ppt/.xls` extraction is still not implemented; see `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md`.
 
 ### Milestone 3 status
 
