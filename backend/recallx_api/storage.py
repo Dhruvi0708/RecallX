@@ -411,6 +411,12 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 CREATE INDEX activity_events_content_hash ON activity_events(content_hash, observed_at DESC) WHERE content_hash IS NOT NULL;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (25, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 26:
+            connection.executescript("""
+                ALTER TABLE indexing_queue ADD COLUMN destination_folder_id TEXT;
+                ALTER TABLE indexing_queue ADD COLUMN destination_relative_path TEXT;
+                INSERT INTO schema_migrations(version, applied_at) VALUES (26, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+            """)
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -662,6 +668,54 @@ def upsert_watched_file(folder_id: str, item: dict[str, object]) -> None:
     invalidate_search_cache()
 
 
+def move_indexed_file(source_folder_id: str, source_path: str, destination_folder_id: str,
+                      item: dict[str, object], expected_hash: str) -> bool:
+    """Update an observed move in place only when content proves the file identity."""
+    now = _utc_now()
+    destination_path = str(item["relative_path"])
+    with _connect() as connection:
+        source = connection.execute(
+            "SELECT id,content_hash FROM files WHERE folder_id=? AND replace(relative_path,char(92),'/')=?",
+            (source_folder_id, source_path.replace("\\", "/")),
+        ).fetchone()
+        if source is None or not expected_hash or str(source["content_hash"] or "") != expected_hash or str(item.get("content_hash") or "") != expected_hash:
+            return False
+        collision = connection.execute(
+            "SELECT id FROM files WHERE folder_id=? AND replace(relative_path,char(92),'/')=?",
+            (destination_folder_id, destination_path.replace("\\", "/")),
+        ).fetchone()
+        if collision is not None and int(collision["id"]) != int(source["id"]):
+            return False
+        connection.execute(
+            "UPDATE files SET folder_id=?,relative_path=?,name=?,extension=?,category=?,size_bytes=?,modified_at=?,text_content=?,indexed_at=?,ocr_lines_json=?,image_hash=?,dominant_color=?,page_texts_json=?,content_hash=? WHERE id=?",
+            (destination_folder_id, destination_path, str(item["name"]), str(item["extension"]), str(item["category"]),
+             int(item["size_bytes"]), str(item["modified_at"]), str(item.get("text_content", "")), now,
+             json.dumps(item.get("ocr_lines", []), ensure_ascii=False, separators=(",", ":")), item.get("image_hash"),
+             item.get("dominant_color"), json.dumps(item.get("page_texts", []), ensure_ascii=False, separators=(",", ":")),
+             expected_hash, int(source["id"])),
+        )
+        connection.execute(
+            "UPDATE curated_project_members SET folder_id=?,relative_path=?,name=? WHERE file_id=?",
+            (destination_folder_id, destination_path, str(item["name"]), int(source["id"])),
+        )
+        connection.execute(
+            "UPDATE semantic_state SET status=CASE WHEN status IN ('ready','needs_refresh') THEN 'needs_refresh' ELSE status END,updated_at=? WHERE id=1",
+            (now,),
+        )
+    invalidate_search_cache()
+    return True
+
+
+def clear_indexing_events_under(folder_id: str, relative_path: str) -> None:
+    """Discard stale child notifications after a directory reconciliation supersedes them."""
+    normalized = relative_path.replace("\\", "/").rstrip("/")
+    with _connect() as connection:
+        connection.execute(
+            "DELETE FROM indexing_queue WHERE folder_id=? AND (replace(relative_path,char(92),'/')=? OR substr(replace(relative_path,char(92),'/'),1,length(?)+1)=? || '/')",
+            (folder_id, normalized, normalized, normalized),
+        )
+
+
 def remove_watched_path(folder_id: str, relative_path: str, recursive: bool = False) -> None:
     """Remove a deleted or moved path and its semantic chunks from the index."""
     normalized = relative_path.replace("\\", "/").rstrip("/")
@@ -681,20 +735,21 @@ def remove_watched_path(folder_id: str, relative_path: str, recursive: bool = Fa
     invalidate_search_cache()
 
 
-def enqueue_indexing_event(folder_id: str, relative_path: str, event_type: str, is_directory: bool) -> None:
+def enqueue_indexing_event(folder_id: str, relative_path: str, event_type: str, is_directory: bool,
+                          destination_folder_id: str | None = None, destination_relative_path: str | None = None) -> None:
     """Persist and coalesce watcher events so pending work survives an app restart."""
     with _connect() as connection:
         connection.execute(
-            "INSERT INTO indexing_queue(folder_id, relative_path, event_type, is_directory, queued_at) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(folder_id, relative_path) DO UPDATE SET event_type=excluded.event_type, is_directory=excluded.is_directory, queued_at=excluded.queued_at, attempts=0, last_error=NULL",
-            (folder_id, relative_path, event_type, int(is_directory), _utc_now()),
+            "INSERT INTO indexing_queue(folder_id, relative_path, event_type, is_directory, queued_at, destination_folder_id, destination_relative_path) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(folder_id, relative_path) DO UPDATE SET event_type=excluded.event_type, is_directory=excluded.is_directory, queued_at=excluded.queued_at, attempts=0, last_error=NULL, destination_folder_id=excluded.destination_folder_id, destination_relative_path=excluded.destination_relative_path",
+            (folder_id, relative_path, event_type, int(is_directory), _utc_now(), destination_folder_id, destination_relative_path),
         )
 
 
 def pending_indexing_events(limit: int = 200) -> list[dict[str, object]]:
     with _connect() as connection:
         rows = connection.execute(
-            "SELECT id, folder_id, relative_path, event_type, is_directory, queued_at, attempts FROM indexing_queue "
+            "SELECT id, folder_id, relative_path, event_type, is_directory, queued_at, attempts, destination_folder_id, destination_relative_path FROM indexing_queue "
             "WHERE attempts<5 AND (attempts=0 OR datetime(queued_at, '+' || (attempts * 2) || ' seconds') <= datetime('now')) "
             "ORDER BY queued_at LIMIT ?",
             (limit,),
@@ -861,8 +916,8 @@ def _add_metadata_filters(
         clause += " AND upper(f.extension)=?"
         params.append(normalized)
     if file_ids is not None:
-        if len(file_ids) > 100:
-            raise ValueError("Search can be limited to at most 100 files")
+        if len(file_ids) > 2000:
+            raise ValueError("Search can be limited to at most 2,000 files")
         valid_ids = sorted({int(file_id) for file_id in file_ids if int(file_id) > 0})
         if not valid_ids:
             clause += " AND 0"
@@ -1206,6 +1261,12 @@ def record_activity_event(folder_id: str, relative_path: str, event_type: str, c
         retention_days = max(1, min(3650, int(settings.get("activity_retention_days", "90"))))
         normalized_path = relative_path.replace("\\", "/")
         now = _utc_now()
+        recent_move = connection.execute(
+            "SELECT 1 FROM activity_events WHERE folder_id=? AND relative_path=? AND event_type='moved' AND observed_at>=? LIMIT 1",
+            (folder_id, normalized_path, (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()),
+        ).fetchone()
+        if recent_move and event_type in {"created", "modified"}:
+            return
         paired = False
         if content_hash and event_type in {"created", "deleted"}:
             # Only infer a cross-root move when the exact content hash is unique in the
@@ -1258,9 +1319,17 @@ def record_activity_move(folder_id: str, source_path: str, destination_path: str
         if settings.get("activity_tracking", "true") != "true":
             return
         retention_days = max(1, min(3650, int(settings.get("activity_retention_days", "90"))))
+        source = source_path.replace("\\", "/")
+        destination = destination_path.replace("\\", "/")
+        recently_recorded = connection.execute(
+            "SELECT 1 FROM activity_events WHERE folder_id=? AND relative_path=? AND related_path=? AND event_type='moved' AND observed_at>=? LIMIT 1",
+            (folder_id, destination, source, (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()),
+        ).fetchone()
+        if recently_recorded:
+            return
         connection.execute(
             "INSERT INTO activity_events(folder_id, relative_path, event_type, observed_at, related_path) VALUES (?, ?, 'moved', ?, ?)",
-            (folder_id, destination_path.replace("\\", "/"), _utc_now(), source_path.replace("\\", "/")),
+            (folder_id, destination, _utc_now(), source),
         )
         connection.execute(
             "DELETE FROM activity_events WHERE observed_at<? OR id NOT IN (SELECT id FROM activity_events ORDER BY observed_at DESC LIMIT 20000)",

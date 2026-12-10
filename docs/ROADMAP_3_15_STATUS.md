@@ -56,7 +56,7 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 **Working:** observed local file changes with created/modified/deleted counts, session grouping, daily/weekly/monthly activity views, a six-month heatmap, retention and opt-out controls, session search, concise activity summaries, and reopening indexed files from a selected activity period. Cross-watched-folder moves are paired when a unique content hash proves identity, in either watcher event order; ambiguous identical copies are not inferred as moves.
 
-**Remaining:** reconstructing a full project state as it existed on a selected date, and Windows verification of cross-root and directory moves. Reopening a period is limited to up to 40 still-indexed files; historical data only exists from when tracking was enabled.
+**Remaining:** reconstructing a full project state as it existed on a selected date, and Windows verification of cross-root and directory moves. A 2026-12-10 implementation pass adds queued same-root/cross-root directory move recovery, retaining IDs and project membership for unchanged files; inaccessible/changed-content cases and target-Windows event ordering still need validation. Reopening a period is limited to up to 40 still-indexed files; historical data only exists from when tracking was enabled.
 
 ## 10. Document Version Intelligence — substantially implemented
 
@@ -70,7 +70,7 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 **Working:** sensitive-looking indexed paths are now called out for review and excluded from cleanup actions.
 
-**Remaining:** Recycle Bin restoration is completed in Windows Explorer and then acknowledged in RecallX; cleanup history is local to this app profile. Reclaimable bytes count indexed exact duplicates only.
+**Remaining:** Recycle Bin restoration is completed in Windows Explorer and then acknowledged in RecallX; cleanup history is local to this app profile. Sensitive-looking paths are excluded from cleanup suggestions, and each exact-copy action is individually confirmed and revalidated before moving to the Recycle Bin. Reclaimable bytes count indexed exact duplicates only. Native Windows Recycle Bin/restore behavior remains to be manually verified.
 
 ## 12. Memory Rediscovery — substantially implemented
 
@@ -80,15 +80,17 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 ## 13. Ask Your Files — substantially implemented
 
-**Working:** streamed local Ollama answers, multiple named local chat sessions (up to 50 sessions and 100 turns each), explicit all/folder/selected-file scope, source passages and clickable preview citations, local model diagnostics/management, document comparison, Markdown export, and locally saved answer notes with checklist extraction.
+**Working:** streamed local Ollama answers, multiple named local chat sessions (up to 50 sessions and 100 turns each), explicit all/folder/selected-file and saved-project answer scope, source passages and clickable preview citations, local model diagnostics/management, document comparison, Markdown export, editable/exportable/deletable local answer notes with checklist extraction, and answer cancellation.
 
-**Remaining:** full saved-note editing and a guided installation wizard for Ollama. Scope is folder or selected files rather than a saved project object. Local hybrid retrieval is available when its model is indexed.
+**Remaining:** a guided installation/model-selection wizard for Ollama. Saved-project scope and note editing are implemented but need end-to-end UI validation; no real model answer-quality run has been recorded. Local hybrid retrieval is available when its model is indexed.
 
 ## 14. Additional content support — partial
 
 **Working:** bounded ZIP/EPUB extraction, JSON/XML/source indexing, PDF/image OCR, audio/video playback, local OCR of sampled video frames with timestamp search, exported browser bookmark HTML extraction, and local `.eml` / `.mbox` email text extraction (attachments are skipped).
 
-**Remaining:** legacy binary DOC/PPT/XLS extraction, local speech transcription, visual similarity across video frames, multilingual model evaluation, and managed browser-bookmark/email import flows. Current browser and email support indexes exported files from a folder the user chooses.
+**Working:** optional Apache Tika 4.3.0 extraction for legacy binary DOC/PPT/XLS is available after explicit consent and Java 17+ detection. Official archive SHA-512 is verified; only launcher, libraries, LICENSE and NOTICE are installed under app data; local parser execution has bounds and removal controls. Actual upstream DOC/PPT/XLS fixtures extracted successfully on this workstation. See `docs/TIKA_OPTIONAL_COMPONENT.md` and `docs/benchmarks/legacy-office-tika-2026-12-10.json`.
+
+**Remaining:** packaged target-Windows Tika install/extract/remove and hostile/corrupt/locked-file validation; OS-enforced network isolation is not implemented. Local speech transcription, visual similarity across video frames, multilingual model evaluation, and managed browser-bookmark/email import flows remain incomplete. Current browser and email support indexes exported files from a folder the user chooses.
 
 ## 15. Dashboard and user experience — substantially implemented
 
@@ -96,7 +98,15 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 **Remaining:** generated thumbnails depend on installed Windows file preview handlers and may fall back to type icons. The sample library is an interactive sandbox with fictional sample records; it does not add files to or search the user’s real index.
 
-## Changes completed in this pass
+## Changes completed in this pass (2026-12-10 continuation)
+
+- Added optional, checksum-pinned Apache Tika 4.3.0 legacy Office extraction with explicit UI consent, Java detection, bounded local execution, install/remove lifecycle controls and real fixture smoke evidence.
+- Added same-root/cross-root directory move recovery that retains unchanged file IDs and saved-project memberships; target Windows and inaccessible/changed-content cases remain pending.
+- Excluded sensitive-looking files from declutter candidates and added per-file confirmation/revalidation before Recycle Bin moves.
+- Added saved-project scoping, editable local answer notes and cancellation for streamed Ask Your Files answers.
+- Expanded the Windows manual guide with concrete Tika, directory move, cleanup and answer-scope checks.
+
+## Earlier changes completed
 
 - Added native folder drag-and-drop; it starts the regular local scan flow.
 - Added search across observed sessions and an action to reopen an indexed file from a prior session.
@@ -112,4 +122,4 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 
 ## Overall status
 
-Features 1–15 are **not fully complete**. Core indexing, local search, preview, and discovery work; remaining larger items include image-meaning models, speech transcription, richer project history, legacy Office extraction, and managed external-data importers.
+Features 1–15 are **not fully complete**. Core indexing, local search, preview, and discovery work; remaining larger items include image-meaning models, speech transcription, richer project history, target-Windows validation, Tika security/packaging validation, and managed external-data importers. Milestone 2/3 closure remains pending; Milestone 4 is underway through features 11–13.

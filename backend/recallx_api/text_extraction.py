@@ -9,6 +9,7 @@ import functools
 import html
 import posixpath
 import re
+import threading
 import zipfile
 from email import policy
 from email.parser import BytesParser
@@ -256,7 +257,7 @@ def _ocr_image(image, width: int, height: int, page_number: int | None = None) -
     return "\n".join(str(line["text"]) for line in lines), lines
 
 
-def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], list[str]]:
+def extract_content_details(path: Path, cancel: threading.Event | None = None) -> tuple[str, list[dict[str, object]], list[str]]:
     """Extract searchable text, OCR lines, and page text while staying local."""
     extension = path.suffix.casefold()
     try:
@@ -299,6 +300,12 @@ def extract_content_details(path: Path) -> tuple[str, list[dict[str, object]], l
             return _limit("\n\n".join(pages)), lines, pages
         finally:
             capture.release()
+
+    if extension in {".doc", ".ppt", ".xls"}:
+        from recallx_api.legacy_office import extract_legacy_office
+
+        text, _reason = extract_legacy_office(path, cancel)
+        return _limit(text), [], []
 
     if extension in {".eml", ".mbox"}:
         try:
@@ -403,6 +410,11 @@ def extract_text(path: Path) -> str:
         return ""
 
     extension = path.suffix.casefold()
+    if extension in {".doc", ".ppt", ".xls"}:
+        from recallx_api.legacy_office import extract_legacy_office
+
+        text, _reason = extract_legacy_office(path)
+        return _limit(text)
     if extension in {".zip", ".epub"}:
         return _archive_text(path)
     if extension in TEXT_EXTENSIONS:

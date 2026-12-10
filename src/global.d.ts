@@ -62,6 +62,7 @@ interface RecallXSearchFilters {
   maxSizeBytes?: number
   extension?: string
   fileIds?: number[]
+  projectId?: string
   dominantColor?: 'red' | 'orange' | 'yellow' | 'green' | 'teal' | 'blue' | 'purple' | 'pink' | 'black' | 'white' | 'gray'
 }
 
@@ -108,7 +109,7 @@ interface RecallXAnswer {
   sources: RecallXAnswerSource[]
   model_name: string
 }
-interface RecallXChatSession { id: string; title: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; updated_at: string }
+interface RecallXChatSession { id: string; title: string; history: Array<{ role: 'user' | 'assistant'; content: string }>; updated_at: string; project_id?: string }
 
 type RecallXAnswerStreamEvent = { type: 'sources'; sources: RecallXAnswerSource[]; model_name: string } | { type: 'delta'; text: string } | { type: 'error'; detail: string }
 
@@ -226,11 +227,13 @@ interface RecallXAnnotation { file_id: number; pinned: boolean; tags: string[]; 
 interface RecallXPrivacyReport { database_path: string; database_bytes: number; file_count: number; indexed_file_bytes: number; text_characters: number; activity_events: number; saved_searches: number; activity_tracking: boolean; activity_retention_days: number; offline_mode: boolean; processing_mode: 'balanced' | 'quiet'; folders: Array<{ folder_id: string; name: string; path: string; last_scanned_at: string | null; file_count: number; size_bytes: number; text_characters: number }>; files: Array<{ file_id: number; folder_name: string; name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string; text_characters: number }>; offset: number; limit: number }
 interface RecallXPlugin { schema_version: 1; id: string; name: string; version: string; description: string; permissions: ['search:read']; enabled: boolean; installed_at?: string; actions: Array<{ id: string; label: string; query: string; filters: { category?: string; extension?: string } }> }
 interface RecallXOllamaModel { name: string; size: number; modified_at: string }
+interface RecallXTikaStatus { version: string; license: string; installed: boolean; path: string; java: { available: boolean; version: string | null; path: string | null; message: string }; archive_size_bytes: number; archive_sha512: string; message: string }
+interface RecallXTikaInstallJob { job_id: string; status: 'queued' | 'downloading' | 'cancelling' | 'complete' | 'cancelled' | 'failed'; downloaded_bytes: number; total_bytes: number; phase: string; error?: string | null }
 interface RecallXOllamaPull { job_id: string; model_name: string; status: 'queued' | 'downloading' | 'complete' | 'failed'; phase: string; progress: number; total: number; completed: number; error?: string }
 interface RecallXModelJob { job_id: string; status: 'queued' | 'downloading' | 'indexing' | 'cancelling' | 'complete' | 'cancelled' | 'failed'; phase: string; indexed_files: number; total_files: number; failed_files: number; downloaded_bytes: number; total_bytes: number; error?: string | null }
-interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string; visual_model: { image_model: string; text_model: string; downloaded: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number; video_interval_seconds: number; video_indexed_files: number; video_total_files: number }; transcription_model: { model_name: string; downloaded: boolean; runtime_available: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number }; ollama_running: boolean; ollama_models: RecallXOllamaModel[]; answer_model: string }
+interface RecallXPrivacyModels { model_name: string; cache_path: string; cache_bytes: number; downloaded: boolean; semantic_status: string; legacy_office: RecallXTikaStatus; visual_model: { image_model: string; text_model: string; downloaded: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number; video_interval_seconds: number; video_indexed_files: number; video_total_files: number }; transcription_model: { model_name: string; downloaded: boolean; runtime_available: boolean; cache_path: string; cache_bytes: number; approx_download_bytes: number; enabled: boolean; indexed_files: number; total_files: number }; ollama_running: boolean; ollama_models: RecallXOllamaModel[]; answer_model: string }
 interface RecallXDeclutterData { file_count: number; total_bytes: number; estimated_recoverable_bytes: number; redundant_documents: Array<{ similarity: number; files: RecallXExploreFile[] }>; sensitive_files?: RecallXExploreFile[]; by_folder: Array<{ name: string; size_bytes: number }>; by_type: Array<{ name: string; size_bytes: number }>; large_files: RecallXExploreFile[]; forgotten_downloads: Array<RecallXExploreFile & { age_days: number }>; exact_duplicates: RecallXVersionData['exact_duplicates']; recycle_bin_only: boolean }
-interface RecallXCleanupRecord { name: string; original_path: string; size_bytes: number; trashed_at: string }
+interface RecallXCleanupRecord { name: string; original_path: string; size_bytes: number; trashed_at: string; cleanup_warning?: string }
 interface RecallXRediscoveryData { forgotten: RecallXExploreFile[]; connections: Array<{ older: RecallXExploreFile; recent: RecallXExploreFile; topics: string[]; score: number }>; on_this_day: Array<RecallXExploreFile & { years_ago: number }>; weekly?: Array<RecallXExploreFile & { affinity_score: number }> }
 
 type RecallXDiscoverPayload = { items: Array<RecallXExploreFile & { kind: string; topics: string[] }>; categories: Record<string, number>; visual_similarity: string } | RecallXGraphData | RecallXProject[] | RecallXActivityData | RecallXVersionData | RecallXDeclutterData | RecallXRediscoveryData | RecallXAnnotation[]
@@ -263,6 +266,10 @@ interface RecallXDesktopBridge {
   removePlugin: (pluginId: string, pluginName: string) => Promise<boolean>
   runPluginSearch: (pluginId: string, actionId: string) => Promise<RecallXSearchResult[]>
   getPrivacyModels: () => Promise<RecallXPrivacyModels>
+  installTika: () => Promise<{ job_id: string } | null>
+  getTikaJob: (jobId: string) => Promise<RecallXTikaInstallJob>
+  cancelTikaInstall: (jobId: string) => Promise<RecallXTikaInstallJob>
+  removeTika: () => Promise<boolean>
   clearPrivacyModel: () => Promise<boolean>
   startVisualIndex: () => Promise<{ job_id: string } | null>
   setVideoSamplingInterval: (intervalSeconds: number) => Promise<{ interval_seconds: number; job_id?: string | null }>
@@ -319,6 +326,7 @@ interface RecallXDesktopBridge {
   getSemanticIndexJob: (jobId: string) => Promise<RecallXSemanticIndexJob>
   getAnswerStatus: () => Promise<RecallXAnswerStatus>
   answerQuestion: (query: string, filters?: RecallXSearchFilters, history?: Array<{ role: 'user' | 'assistant'; content: string }>) => Promise<RecallXAnswer>
+  cancelAnswer: () => Promise<boolean>
   onAnswerStream: (callback: (event: RecallXAnswerStreamEvent) => void) => () => void
   getFilePreview: (fileId: number) => Promise<RecallXFilePreview>
   getFileThumbnail: (fileId: number) => Promise<string | null>

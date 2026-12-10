@@ -133,8 +133,23 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 
 5. Exercise imported-content requirements only if an import UI is available in the build. Verify the managed import workflow with a disposable browser bookmark export, one EML with a small TXT attachment, and an MBOX containing a duplicate Message-ID. Confirm preview metadata, nested bookmark folders, duplicate warnings/skips, searchable titles/URLs and email fields/attachment text, scan progress/cancellation, and collection removal. Confirm the source files remain unchanged and RecallX does not browse browser profiles or visit URLs. Corrupt or oversized sources should show a clear error without partial records.
 
-## Milestone 2 legacy Office format decision
+## Optional legacy Office parser (Tika)
 
-Legacy `.doc`, `.ppt`, and `.xls` content extraction is **not implemented** in this build; extension recognition alone is not extraction. Existing tests cover modern OOXML paths and hostile/corrupt input. No Office parser has been added because the evaluated options introduce packaging/security tradeoffs that require a deliberate dependency decision. See `docs/LEGACY_OFFICE_SUPPORT_EVALUATION.md` before selecting an implementation.
+The app now offers Apache Tika 4.3.0 as an optional, explicitly consented local component for `.doc`, `.ppt`, and `.xls`. Java 17+ must already be installed; RecallX does not bundle Java or download Tika automatically. Follow the installation, removal, integrity, and security steps in [`docs/TIKA_OPTIONAL_COMPONENT.md`](TIKA_OPTIONAL_COMPONENT.md). The previous evaluation is historical and superseded.
+
+1. In Privacy Center, inspect the displayed version, Apache license, SHA-512 and disk requirement. Cancel once and confirm nothing installs. Then explicitly install with Java 17+ available.
+2. Use disposable upstream or self-created legacy Office fixtures. Confirm successful indexing, search, preview text, progress, and removal. Restart after removal and confirm the files show the unsupported/extraction state rather than stale extracted content.
+3. Try a corrupt file, a locked file and a file over the configured limit. Confirm a bounded error, no app hang, and no loss of a previous committed index record. Cancel an active extraction and confirm it stops.
+4. Failure conditions: a mismatched checksum installs files; a parser hangs beyond timeout; output grows without bound; a file disappears from search after a transient read error; removal proceeds during active extraction; or the app implies network isolation that the OS has not enforced.
+
+## Directory move recovery
+
+In two disposable watched folders, index a nested directory with at least three files, save some file IDs in a workspace, then move the directory within one root and across roots. Wait for the watcher queue to settle and confirm each unchanged file retains its ID and workspace membership, appears at the new path, and produces one move activity. Add a new file under the destination and confirm it is indexed. Repeat with an inaccessible destination subfolder and with one changed-content file: inaccessible old references must be retained, while changed content must not be falsely assigned an old ID. Restore permissions and confirm a later reconciliation converges. Check failure logs for paths and actionable errors, without document contents.
+
+## Declutter, saved-project answers, and answer notes
+
+In a disposable library, review sensitive-looking-path warnings and confirm those paths are never offered as cleanup candidates. For an exact duplicate group, move one explicitly selected extra copy to the Recycle Bin, verify the confirmation names the exact path, then use Explorer to restore it and acknowledge restoration in RecallX. Locked/deleted files and a path changed while the confirmation is open must fail safely.
+
+In Ask Your Files, choose a saved project, ask about a fact that exists only in that project, and verify every citation points to a member. Try an empty project and a stale project selection; neither may silently broaden to the full library. Cancel a long answer and confirm it is not saved as a completed turn. Edit, export, and delete an answer note, then restart and verify the expected local persistence.
 
 6. For video-frame retrieval, explicitly install CLIP through Privacy Center and index the fixture. Use a short video with visually distinct scenes (for example a beach, then a red vehicle, then a forest); set the frame interval to 5 seconds. Search each scene in ordinary Search, open the video result, and confirm the player seeks to the returned `Frame at mm:ss`. Change the interval to 20 seconds and confirm the setting persists and videos reindex. Cancel during a large video and confirm the job stops without retaining partial embeddings. Modify the source video and confirm the old frame result disappears until it is reindexed. Record fixture duration, interval, number of frames, query/top result, latency, CPU and peak RSS. This is the required real-CLIP acceptance test; synthetic embedding tests do not establish retrieval accuracy.

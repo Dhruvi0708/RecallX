@@ -26,6 +26,7 @@ let tray = null
 let isQuitting = false
 let quickSearchShortcut = DEFAULT_QUICK_RECALL_SHORTCUT
 const selectedFolders = new Map()
+const activeAnswerRequests = new Map()
 
 function appendDiagnostic(filePath, message) {
   try {
@@ -291,6 +292,41 @@ ipcMain.handle('recallx:plugins-run-search', async (event, pluginId, actionId) =
 ipcMain.handle('recallx:privacy-models', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/privacy/models')
+})
+
+ipcMain.handle('recallx:tika-install', async event => {
+  assertTrustedSender(event)
+  const state = await callLocalApi('/api/privacy/models')
+  const component = state.legacy_office
+  if (component?.installed) return null
+  if (!component?.java?.available) throw new Error(component?.java?.message || 'A Java 17 or newer runtime is required. RecallX does not install Java.')
+  const answer = await dialog.showMessageBox(mainWindow, {
+    type: 'question', buttons: ['Download Apache Tika', 'Cancel'], defaultId: 1, cancelId: 1,
+    title: 'Enable legacy Office content search?',
+    message: `Download the optional Apache Tika ${component.version} package (${(component.archive_size_bytes / (1024 * 1024)).toFixed(1)} MiB)?`,
+    detail: `This Apache-2.0 component is stored in RecallX app data. RecallX verifies its pinned SHA-512 before installation. Java 17+ is required and is not bundled. Only .doc, .ppt and .xls are sent to a local, time- and memory-limited process.`,
+  })
+  if (answer.response !== 0) return null
+  return callLocalApi('/api/privacy/legacy-office/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }) })
+})
+
+ipcMain.handle('recallx:tika-job', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid Apache Tika installation job.')
+  return callLocalApi(`/api/privacy/legacy-office/install/${jobId}`)
+})
+
+ipcMain.handle('recallx:tika-cancel', async (event, jobId) => {
+  assertTrustedSender(event)
+  if (typeof jobId !== 'string' || !/^[\da-f]{32}$/i.test(jobId)) throw new Error('Invalid Apache Tika installation job.')
+  return callLocalApi(`/api/privacy/legacy-office/install/${jobId}`, { method: 'DELETE' })
+})
+
+ipcMain.handle('recallx:tika-remove', async event => {
+  assertTrustedSender(event)
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Remove Tika', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Remove optional Apache Tika?', message: 'Delete the optional Tika parser package?', detail: 'Legacy .doc, .ppt and .xls content will stop appearing in search. File names and metadata remain indexed; source documents are untouched.' })
+  if (answer.response !== 0) return false
+  return callLocalApi('/api/privacy/legacy-office', { method: 'DELETE' })
 })
 
 ipcMain.handle('recallx:privacy-clear-model', async event => {
@@ -655,12 +691,24 @@ ipcMain.handle('recallx:file-annotation', async (event, fileId, annotation) => {
 
 ipcMain.handle('recallx:move-to-trash', async (event, fileId) => {
   const { path: filePath } = await indexedFileLocation(event, fileId)
-  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: path.basename(filePath) })
+  const sensitivePath = /(?:^|[\\/])(?:\.ssh|\.aws|\.gnupg|credentials?|private[_ -]?keys?|recovery|wallet|passwords?|secrets?)(?:[\\/]|$)|(?:password|private[_ -]?key|recovery[_ -]?phrase|tax[_ -]?(?:return|document)|bank[_ -]?statement)/i
+  if (sensitivePath.test(filePath)) throw new Error('RecallX protects this file because its name or folder may contain sensitive data.')
+  let before
+  try { before = fs.statSync(filePath) } catch { throw new Error('This file is no longer accessible. Refresh the library before trying again.') }
+  if (!before.isFile()) throw new Error('Only regular files can be moved to the Recycle Bin.')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: filePath })
   if (answer.response !== 0) return false
-  const sizeBytes = fs.statSync(filePath).size
+  const latest = await indexedFileLocation(event, fileId)
+  if (path.resolve(latest.path) !== path.resolve(filePath)) throw new Error('This file’s indexed location changed after review. Refresh the library and review it again.')
+  let current
+  try { current = fs.statSync(filePath) } catch { throw new Error('This file became unavailable before it could be recycled.') }
+  if (!current.isFile() || current.size !== before.size || current.mtimeMs !== before.mtimeMs) throw new Error('This file changed after the review. Refresh the library and review it again.')
+  const sizeBytes = current.size
   await shell.trashItem(filePath)
-  await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' })
-  return { name: path.basename(filePath), original_path: filePath, size_bytes: sizeBytes, trashed_at: new Date().toISOString() }
+  let cleanupWarning
+  try { await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' }) }
+  catch (error) { cleanupWarning = 'The file was moved to the Recycle Bin, but RecallX could not remove its index row. Refresh the library before taking another cleanup action.'; logStartup('warn', `Recycle Bin succeeded but file index cleanup failed: ${error instanceof Error ? error.message : 'unknown error'}`) }
+  return { name: path.basename(filePath), original_path: filePath, size_bytes: sizeBytes, trashed_at: new Date().toISOString(), cleanup_warning: cleanupWarning }
 })
 
 ipcMain.handle('recallx:open-recycle-bin', async event => {
@@ -696,6 +744,11 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
   assertTrustedSender(event)
   if (typeof query !== 'string' || query.trim().length < 1 || query.length > 300) throw new Error('Ask a question up to 300 characters long.')
   const body = { query: query.trim() }
+  const senderId = event.sender.id
+  const controller = new AbortController()
+  activeAnswerRequests.get(senderId)?.abort()
+  activeAnswerRequests.set(senderId, controller)
+  const clearRequest = () => { if (activeAnswerRequests.get(senderId) === controller) activeAnswerRequests.delete(senderId) }
   if (Array.isArray(history)) body.history = history.filter(turn => turn && ['user', 'assistant'].includes(turn.role) && typeof turn.content === 'string').slice(-8).map(turn => ({ role: turn.role, content: turn.content.slice(0, 2000) }))
   if (filters && typeof filters === 'object') {
     if (typeof filters.folderId === 'string' && /^[\da-f]{32}$/i.test(filters.folderId)) body.folder_id = filters.folderId
@@ -706,13 +759,15 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
     if (Number.isSafeInteger(filters.maxSizeBytes) && filters.maxSizeBytes >= 0) body.max_size = filters.maxSizeBytes
     if (typeof filters.extension === 'string' && /^[a-z0-9]{1,12}$/i.test(filters.extension.replace(/^\./, ''))) body.extension = filters.extension.replace(/^\./, '')
     if (Array.isArray(filters.fileIds) && filters.fileIds.length <= 100) body.file_ids = filters.fileIds.filter(fileId => Number.isInteger(fileId) && fileId > 0)
+    if (typeof filters.projectId === 'string' && /^[\w.:-]{1,120}$/u.test(filters.projectId)) body.project_id = filters.projectId
   }
   let response
   try {
-    response = await fetch(`${apiUrl}/api/answers/stream`, { method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body) })
-  } catch { throw new Error('RecallX’s local service is unavailable. Start the API and try again.') }
+    response = await fetch(`${apiUrl}/api/answers/stream`, { method: 'POST', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(body), signal: controller.signal })
+  } catch (error) { clearRequest(); if (controller.signal.aborted) return { answer: '', sources: [], model_name: 'qwen2.5:1.5b-instruct' }; throw new Error('RecallX’s local service is unavailable. Start the API and try again.') }
   if (!response.ok) {
     const data = await response.json().catch(() => ({}))
+    clearRequest()
     throw new Error(data.detail || 'The local service could not answer that question.')
   }
   const decoder = new TextDecoder()
@@ -720,7 +775,7 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
   let sources = []
   let modelName = 'qwen2.5:1.5b-instruct'
   let answer = ''
-  for await (const chunk of response.body) {
+  try { for await (const chunk of response.body) {
     buffer += decoder.decode(chunk, { stream: true })
     const lines = buffer.split('\n')
     buffer = lines.pop() || ''
@@ -741,13 +796,20 @@ ipcMain.handle('recallx:answer-question', async (event, query, filters = {}, his
         throw new Error(item.detail || 'The local model could not answer this question.')
       }
     }
-  }
+  } } catch (error) { clearRequest(); if (controller.signal.aborted) return { answer: '', sources: [], model_name: modelName }; throw error }
   if (buffer.trim()) {
     const item = JSON.parse(buffer)
     if (item.type === 'done' && typeof item.answer === 'string') answer = item.answer
     if (item.type === 'error') throw new Error(item.detail || 'The local model could not answer this question.')
   }
+  clearRequest()
   return { answer, sources, model_name: modelName }
+})
+
+ipcMain.handle('recallx:answer-cancel', async event => {
+  assertTrustedSender(event)
+  activeAnswerRequests.get(event.sender.id)?.abort()
+  return true
 })
 
 ipcMain.handle('recallx:semantic-status', async event => {

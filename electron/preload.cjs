@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('recallx', {
   removePlugin: (pluginId, pluginName) => ipcRenderer.invoke('recallx:plugins-remove', pluginId, pluginName),
   runPluginSearch: (pluginId, actionId) => ipcRenderer.invoke('recallx:plugins-run-search', pluginId, actionId),
   getPrivacyModels: () => ipcRenderer.invoke('recallx:privacy-models'),
+  installTika: () => ipcRenderer.invoke('recallx:tika-install'),
+  getTikaJob: jobId => ipcRenderer.invoke('recallx:tika-job', jobId),
+  cancelTikaInstall: jobId => ipcRenderer.invoke('recallx:tika-cancel', jobId),
+  removeTika: () => ipcRenderer.invoke('recallx:tika-remove'),
   clearPrivacyModel: () => ipcRenderer.invoke('recallx:privacy-clear-model'),
   startVisualIndex: () => ipcRenderer.invoke('recallx:visual-index-start'),
   setVideoSamplingInterval: intervalSeconds => ipcRenderer.invoke('recallx:video-sampling-set', intervalSeconds),
@@ -71,6 +75,7 @@ contextBridge.exposeInMainWorld('recallx', {
   hybridSearch: (query, filters) => ipcRenderer.invoke('recallx:hybrid-search', query, filters),
   getAnswerStatus: () => ipcRenderer.invoke('recallx:answer-status'),
   answerQuestion: (query, filters, history) => ipcRenderer.invoke('recallx:answer-question', query, filters, history),
+    cancelAnswer: () => ipcRenderer.invoke('recallx:answer-cancel'),
   onAnswerStream: callback => {
     const listener = (_event, payload) => callback(payload)
     ipcRenderer.on('recallx:answer-stream', listener)

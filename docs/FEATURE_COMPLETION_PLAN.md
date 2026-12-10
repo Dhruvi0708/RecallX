@@ -2,6 +2,8 @@
 
 Audit baseline: 2026-12-08. This is a code and documentation audit, not proof that every workflow works on a user's machine. Existing in-progress changes were present in the worktree before this plan was created and are being preserved.
 
+Continuation update 2026-12-10: optional Apache Tika 4.3.0 support was authorized and implemented for legacy `.doc`, `.ppt`, and `.xls` extraction; same-root and cross-root directory move recovery was added; Digital Declutter gained sensitive-path safeguards; Ask Your Files gained saved-project scope, editable local answer notes, and stream cancellation. See the refreshed tracker and `docs/TIKA_OPTIONAL_COMPONENT.md`. Milestones 2 and 3 still have target-Windows/manual acceptance checks open, so Milestone 4 implementation is underway rather than complete.
+
 ## Product boundary
 
 RecallX is a local-first Windows desktop file discovery and memory application. Its React renderer communicates through narrow Electron IPC to a loopback-only FastAPI service backed by SQLite/FTS5 and optional locally executed OCR, embeddings, and Ollama. Keep personal files, extracted text, embeddings, and queries on-device unless the user explicitly opts into a future external service. Do not add unrelated features, required paid APIs, or required cloud services.
@@ -64,6 +66,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 - **Risks/dependencies:** quality depends on optional model availability, hardware, model licenses, and downloads; do not silently send data off-device.
 - **Acceptance:** unsupported/weak evidence is labeled uncertain; metadata and keyword fallback work offline; any model is local, optional, documented, and license-reviewed; evaluation uses labeled queries and records quality rather than asserting semantic accuracy.
 - **Tests/manual:** query interpretation fixtures, offline/no-model tests, labeled retrieval evaluation; optional-model Windows smoke test.
+- **2026-12-10 update:** Optional legacy `.doc/.ppt/.xls` extraction now flows into index text and preview through Apache Tika 4.3.0. Actual extraction succeeded for one Apache upstream fixture per format; broader search quality and Windows UI validation remain open.
 
 ### 5. Universal File Preview — In progress
 
@@ -73,6 +76,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 - **Risks/dependencies:** true Office layout fidelity may require optional local converters; malicious files must stay bounded and must not be executed.
 - **Acceptance:** each supported format has a documented extraction/preview contract; corrupted and oversized fixtures fail safely; navigation maps to correct page/slide/sheet/time when available; no whole-file unbounded renderer allocation.
 - **Tests/manual:** fixture-based parser/preview tests including malformed and large inputs; Windows visual preview checks for representative files.
+- **2026-12-10 update:** Preview reads stored Tika-extracted text for legacy Office files when the optional parser is installed. Office layout fidelity and target-Windows preview behavior remain unverified.
 
 ### 6. Screenshot Intelligence — In progress
 
@@ -144,20 +148,22 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 13. Ask Your Files — In progress
 
 - **Baseline:** optional local Ollama, retrieval passages, streaming, source citations, named sessions, export and saved notes.
-- **Remaining:** grounding/citation evaluation, cancellation/stream failures, saved note editing, guided setup, saved-project scoping, prompt-injection defenses and low-resource fallback.
+- **Remaining:** grounding/citation evaluation, cancellation/stream-failure UI checks, guided setup/model selection, and low-resource fallback.
 - **Likely files:** `backend/recallx_api/main.py`, embeddings/storage; Electron IPC; renderer Ask Your Files/session/notes; tests/docs.
 - **Risks/dependencies:** optional Ollama/model footprint and hardware; indexed document text is untrusted input; never transmit content to cloud models.
-- **Acceptance:** answers quote only retrieved evidence and say when unsupported; citation IDs resolve to their source; document instructions cannot override system behavior; stream errors/cancellation terminate safely; project scope maps to selected file IDs.
+- **Acceptance:** answers quote only retrieved evidence and say when unsupported; citation IDs resolve to their source; document instructions cannot override system behavior; stream errors/cancellation terminate safely; folder, selected-file and saved-project scopes remain bounded; saved notes are editable and exportable.
 - **Tests/manual:** grounded/ungrounded and prompt-injection fixture suite, citation resolution, stream disconnect, unavailable model and limited-memory checks.
+- **2026-12-10 update:** saved-project RAG scope is resolved from durable curation and intersects any selected-file scope; stale project IDs return a clear 404. Chat sessions retain the selected project scope. Saved answer notes can be edited, exported or deleted locally, and the active answer stream can be cancelled through Electron IPC.
 
 ### 14. Additional Content Support — In progress
 
 - **Baseline:** bounded ZIP/EPUB, email/bookmark exports, OCR and sampled video OCR, media preview.
-- **Remaining:** optional legacy Office extraction, validation of local audio/video transcript and timestamp search on Windows, semantic frames, managed import, attachment extraction, and archive safety edge cases. Audio transcript references now carry seek timestamps; optional transcription artifacts require a matching SHA-256 manifest before reporting an installed model. Fake-engine coverage does not establish real-model transcription quality.
+- **Remaining:** validation of local audio/video transcript and timestamp search on Windows, real semantic-frame retrieval, managed import UI, and archive safety edge cases. Audio transcript references now carry seek timestamps; optional transcription artifacts require a matching SHA-256 manifest before reporting an installed model. Fake-engine coverage does not establish real-model transcription quality.
 - **Likely files:** scanner, `text_extraction.py`, visual search, storage/API, preview UI and fixture tests; package backend config.
 - **Risks/dependencies:** external binaries/model weights and licenses; archive/document bombs; do not extract arbitrary paths to disk.
 - **Acceptance:** supported formats and limits are explicit; malformed/hostile archives remain bounded and cannot escape memory/path limits; transcript timestamps navigate accurately; optional dependencies fail with clear fallback.
 - **Tests/manual:** malicious archive/corruption/media fixture tests, multilingual sample set, packaged dependency checks.
+- **2026-12-10 update:** authorized optional Apache Tika 4.3.0 support was added for legacy binary Office files, with consent, checksum verification, bounded local subprocesses and removal controls. Actual Apache upstream DOC/PPT/XLS fixtures were extracted on this workstation; target-device and packaged startup checks remain open.
 
 ### 15. Dashboard and User Experience — In progress
 

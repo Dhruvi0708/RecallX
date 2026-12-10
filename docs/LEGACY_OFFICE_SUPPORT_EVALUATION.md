@@ -1,6 +1,6 @@
 # Legacy Office content extraction evaluation
 
-Evaluated 2026-12-08 for RecallX Milestone 2. The app recognizes legacy `.doc`, `.ppt`, and `.xls` extensions, but its current extractor does not read their document text. Do not describe these formats as searchable by content until a real parser is implemented and verified.
+Historical evaluation from 2026-12-08. **Superseded on 2026-12-10:** with explicit user authorization, optional Apache Tika 4.3.0 support was added for legacy `.doc`, `.ppt`, and `.xls` files. Real upstream fixtures were extracted successfully in a local smoke run. See [`TIKA_OPTIONAL_COMPONENT.md`](TIKA_OPTIONAL_COMPONENT.md) for the current installation and security design, test evidence, and Windows verification steps. Milestone 2 remains incomplete pending target-Windows and broader adversarial fixture validation.
 
 ## Options reviewed
 
@@ -10,4 +10,4 @@ Evaluated 2026-12-08 for RecallX Milestone 2. The app recognizes legacy `.doc`, 
 
 ## Decision and remaining acceptance work
 
-No dependency was added. Before implementation, measure a reproducible Windows package for a proposed parser, confirm license compatibility and transitive dependencies, document vulnerability updates, test malformed and adversarial files, enforce CPU/memory/time limits, and verify no macro or embedded active content executes. Then add separately tested DOC/PPT/XLS extraction with source references and explicit unsupported/corrupt-file behavior. Current Milestone 2 status remains **incomplete** for legacy Office extraction.
+The original implementation gate is partially met: the optional package is checksum-verified, Apache-2.0 licensed, installed only after explicit consent, excludes the plugins directory, runs as a bounded local subprocess, and does not bundle Java. Automated tests cover download validation, archive safety and subprocess bounds. OS-enforced network denial, a packaged Windows run, and broad malformed/adversarial document testing remain open. Treat Tika parsing as implemented but not release-verified.

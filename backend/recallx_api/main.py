@@ -38,6 +38,7 @@ from recallx_api.visual_search import (
     visual_model_cache_bytes, visual_model_cache_path, visual_models_available,
 )
 from recallx_api import transcription
+from recallx_api import legacy_office
 from recallx_api.knowledge_graph import build_knowledge_graph
 from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache, model_cache_path, chunk_text, embed_passages, embed_query, configure_runtime
 from recallx_api import text_extraction
@@ -144,6 +145,7 @@ class AnswerRequest(BaseModel):
     max_size: int | None = Field(default=None, ge=0)
     extension: str | None = Field(default=None, max_length=12)
     file_ids: list[int] | None = Field(default=None, max_length=100)
+    project_id: str | None = Field(default=None, max_length=120)
     history: list[AnswerTurn] = Field(default_factory=list, max_length=8)
 
 
@@ -223,6 +225,8 @@ _visual_jobs: dict[str, dict[str, object]] = {}
 _visual_jobs_lock = threading.Lock()
 _transcription_jobs: dict[str, dict[str, object]] = {}
 _transcription_jobs_lock = threading.Lock()
+_tika_jobs: dict[str, dict[str, object]] = {}
+_tika_jobs_lock = threading.Lock()
 _import_previews: dict[str, dict[str, object]] = {}
 _import_previews_lock = threading.RLock()
 _graph_cache_lock = threading.RLock()
@@ -869,7 +873,94 @@ def get_local_model_storage() -> dict[str, object]:
                                     "cache_bytes": transcription.model_cache_bytes(),
                                     "approx_download_bytes": transcription.MODEL_DOWNLOAD_BYTES,
                                     "enabled": preferences["transcription_enabled"], **transcript_totals},
-            "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL}
+            "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL,
+            "legacy_office": legacy_office.get_status()}
+
+
+def _install_legacy_tika(job_id: str) -> None:
+    with _tika_jobs_lock:
+        job = _tika_jobs.get(job_id)
+        if not job:
+            return
+        job["status"] = "downloading"
+
+    def progress(downloaded: int, phase: str) -> None:
+        with _tika_jobs_lock:
+            current = _tika_jobs.get(job_id)
+            if current:
+                current["downloaded_bytes"] = downloaded
+                current["phase"] = phase
+
+    try:
+        result = legacy_office.install_tika(job["cancel_event"], progress)
+        with _tika_jobs_lock:
+            current = _tika_jobs.get(job_id)
+            if current:
+                current["status"] = "cancelled" if result.get("cancelled") else "complete"
+                current["phase"] = "Cancelled" if result.get("cancelled") else "Installed Apache Tika"
+                current["path"] = result.get("path")
+    except Exception as error:
+        with _tika_jobs_lock:
+            current = _tika_jobs.get(job_id)
+            if current:
+                current["status"] = "failed"
+                current["error"] = str(error)[:240]
+                current["phase"] = "Tika installation failed"
+
+
+@app.post("/api/privacy/legacy-office/install", status_code=202, tags=["privacy"])
+def start_legacy_office_install(request: LocalModelActionRequest) -> dict[str, str]:
+    if not request.confirmed:
+        raise HTTPException(status_code=428, detail=f"Confirm the optional {legacy_office.TIKA_VERSION} Apache Tika download ({legacy_office.TIKA_ARCHIVE_SIZE} bytes; SHA-512 verified). Java 17 or newer must already be installed.")
+    if get_runtime_preferences()["offline_mode"]:
+        raise HTTPException(status_code=409, detail="Turn off offline mode before downloading optional Apache Tika.")
+    java = legacy_office.detect_java()
+    if not java["available"]:
+        raise HTTPException(status_code=503, detail=str(java["message"]))
+    if legacy_office.get_status()["installed"]:
+        raise HTTPException(status_code=409, detail="Apache Tika is already installed.")
+    with _tika_jobs_lock:
+        active = next((item for item in _tika_jobs.values() if item["status"] in {"queued", "downloading"}), None)
+        if active:
+            return {"job_id": str(active["job_id"])}
+        job_id = uuid.uuid4().hex
+        _tika_jobs[job_id] = {"job_id": job_id, "status": "queued", "phase": "Waiting to download optional Apache Tika",
+                              "downloaded_bytes": 0, "total_bytes": legacy_office.TIKA_ARCHIVE_SIZE, "error": None,
+                              "cancel_event": threading.Event()}
+    threading.Thread(target=_install_legacy_tika, args=(job_id,), daemon=True, name="recallx-tika-install").start()
+    return {"job_id": job_id}
+
+
+@app.get("/api/privacy/legacy-office/install/{job_id}", tags=["privacy"])
+def get_legacy_office_install(job_id: str) -> dict[str, object]:
+    with _tika_jobs_lock:
+        job = _tika_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Tika installation job not found.")
+        return _model_job_public(job)
+
+
+@app.delete("/api/privacy/legacy-office/install/{job_id}", tags=["privacy"])
+def cancel_legacy_office_install(job_id: str) -> dict[str, object]:
+    with _tika_jobs_lock:
+        job = _tika_jobs.get(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Tika installation job not found.")
+        if job["status"] in {"queued", "downloading"}:
+            job["cancel_event"].set()
+            job["status"] = "cancelling"
+        return _model_job_public(job)
+
+
+@app.delete("/api/privacy/legacy-office", tags=["privacy"])
+def remove_legacy_office() -> dict[str, object]:
+    with _tika_jobs_lock:
+        if any(job["status"] in {"queued", "downloading", "cancelling"} for job in _tika_jobs.values()):
+            raise HTTPException(status_code=409, detail="Cancel the active Tika installation before removing it.")
+    root = legacy_office.component_root()
+    if not legacy_office.remove_tika():
+        raise HTTPException(status_code=409, detail="Wait for active legacy Office extraction to finish before removing Apache Tika.")
+    return {"removed": True, "path": str(root)}
 
 
 @app.delete("/api/privacy/models", tags=["privacy"])
@@ -1414,6 +1505,10 @@ def discover_versions() -> dict[str, object]:
 @app.get("/api/discover/declutter", tags=["digital declutter"])
 def discover_declutter() -> dict[str, object]:
     files = explore_files(2000)
+    sensitive_patterns = re.compile(r"(?:^|[/\\])(?:\.ssh|\.aws|\.gnupg|credentials?|private[_ -]?keys?|recovery|wallet|passwords?|secrets?)(?:[/\\]|$)|(?:password|private[_ -]?key|recovery[_ -]?phrase|tax[_ -]?(?:return|document)|bank[_ -]?statement)", re.IGNORECASE)
+    def is_sensitive(item: dict[str, object]) -> bool:
+        return bool(sensitive_patterns.search(f"{item['relative_path']} {item['name']}"))
+    safe_files = [item for item in files if not is_sensitive(item)]
     total_bytes = sum(int(item["size_bytes"]) for item in files)
     by_folder: dict[str, int] = defaultdict(int)
     by_type: dict[str, int] = defaultdict(int)
@@ -1421,9 +1516,9 @@ def discover_declutter() -> dict[str, object]:
         by_folder[str(item["folder_name"])] += int(item["size_bytes"])
         by_type[str(item["extension"]).upper()] += int(item["size_bytes"])
     now = datetime.now(timezone.utc)
-    large = sorted((item for item in files if int(item["size_bytes"]) >= 100 * 1024 * 1024), key=lambda item: int(item["size_bytes"]), reverse=True)[:100]
+    large = sorted((item for item in safe_files if int(item["size_bytes"]) >= 100 * 1024 * 1024), key=lambda item: int(item["size_bytes"]), reverse=True)[:100]
     forgotten = []
-    for item in files:
+    for item in safe_files:
         try:
             age = (now - datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))).days
         except ValueError:
@@ -1432,9 +1527,13 @@ def discover_declutter() -> dict[str, object]:
         if age >= 180 and ("download" in path_text or int(item["size_bytes"]) > 25 * 1024 * 1024):
             forgotten.append({**item, "age_days": age})
     forgotten.sort(key=lambda item: (int(item["age_days"]), int(item["size_bytes"])), reverse=True)
-    duplicate_groups = exact_duplicate_groups()
+    duplicate_groups = []
+    for group in exact_duplicate_groups():
+        safe_copies = [item for item in group["files"] if not is_sensitive(item)]
+        if len(safe_copies) > 1:
+            duplicate_groups.append({**group, "copies": len(safe_copies), "files": safe_copies})
     recoverable_bytes = sum(sum(int(copy.get("size_bytes", 0)) for copy in group["files"][1:]) for group in duplicate_groups)
-    text_candidates = [item for item in files if item["category"] != "Image" and len(str(item["text"]).strip()) > 80][:150]
+    text_candidates = [item for item in safe_files if item["category"] != "Image" and len(str(item["text"]).strip()) > 80][:150]
     vocabularies = [set(_explore_terms(str(item["text"]), 240)) for item in text_candidates]
     redundant_documents = []
     for left in range(len(text_candidates)):
@@ -1452,7 +1551,6 @@ def discover_declutter() -> dict[str, object]:
                     for index in (left, right)
                 ]})
     redundant_documents.sort(key=lambda item: float(item["similarity"]), reverse=True)
-    sensitive_patterns = re.compile(r"(?:^|[/\\])(?:\.ssh|\.aws|\.gnupg|credentials?|private[_ -]?keys?|recovery|wallet|passwords?|secrets?)(?:[/\\]|$)|(?:password|private[_ -]?key|recovery[_ -]?phrase|tax[_ -]?(?:return|document)|bank[_ -]?statement)", re.IGNORECASE)
     sensitive_files = [{key: item[key] for key in ("file_id", "folder_name", "name", "relative_path", "modified_at", "size_bytes")}
                        for item in files if sensitive_patterns.search(f"{item['relative_path']} {item['name']}")][:100]
     return {
@@ -1801,6 +1899,19 @@ def remove_ollama_model(model_name: str) -> dict[str, bool]:
     return {"removed": True}
 
 
+def _answer_scope_file_ids(request: AnswerRequest) -> list[int] | None:
+    if request.project_id is None:
+        return request.file_ids
+    project = next((item for item in get_curated_projects() if item["id"] == request.project_id), None)
+    if project is None:
+        raise HTTPException(status_code=404, detail="That saved project is no longer available. Refresh the project list and try again.")
+    project_ids = list(dict.fromkeys(int(file_id) for file_id in project["members"]))
+    if request.file_ids is not None:
+        selected = set(request.file_ids)
+        project_ids = [file_id for file_id in project_ids if file_id in selected]
+    return project_ids[:2000]
+
+
 @app.post("/api/answers", tags=["answers"])
 def answer_from_library(request: AnswerRequest) -> dict[str, object]:
     query = request.query.strip()
@@ -1812,22 +1923,23 @@ def answer_from_library(request: AnswerRequest) -> dict[str, object]:
     if status["status"] != "ready":
         raise HTTPException(status_code=503, detail=f"Download the local model with `ollama pull {_LOCAL_MODEL}` to enable AI answers.")
 
+    file_ids = _answer_scope_file_ids(request)
     try:
         if get_semantic_status()["status"] == "ready":
             evidence = search_hybrid(query, folder_id=request.folder_id, category=request.category, sort="relevance",
                                      modified_after=request.modified_after, modified_before=request.modified_before,
                                      min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                     file_ids=request.file_ids)[:6]
+                                     file_ids=file_ids)[:6]
         else:
             evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
                                     modified_after=request.modified_after, modified_before=request.modified_before,
                                     min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                    file_ids=request.file_ids)
+                                    file_ids=file_ids)
     except HTTPException:
         evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
                                 modified_after=request.modified_after, modified_before=request.modified_before,
                                 min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                file_ids=request.file_ids)
+                                file_ids=file_ids)
     sources = [
         {
             "citation": index,
@@ -1890,22 +2002,23 @@ def stream_answer_from_library(request: AnswerRequest) -> StreamingResponse:
         raise HTTPException(status_code=503, detail="Install Ollama and start it to enable private AI answers. Your indexed files remain on this device.")
     if status["status"] != "ready":
         raise HTTPException(status_code=503, detail=f"Download the local model with `ollama pull {_LOCAL_MODEL}` to enable AI answers.")
+    file_ids = _answer_scope_file_ids(request)
     try:
         if get_semantic_status()["status"] == "ready":
             evidence = search_hybrid(query, folder_id=request.folder_id, category=request.category, sort="relevance",
                                      modified_after=request.modified_after, modified_before=request.modified_before,
                                      min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                     file_ids=request.file_ids)[:6]
+                                     file_ids=file_ids)[:6]
         else:
             evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
                                     modified_after=request.modified_after, modified_before=request.modified_before,
                                     min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                    file_ids=request.file_ids)
+                                    file_ids=file_ids)
     except HTTPException:
         evidence = search_files(query, folder_id=request.folder_id, limit=6, category=request.category, sort="relevance",
                                 modified_after=request.modified_after, modified_before=request.modified_before,
                                 min_size=request.min_size, max_size=request.max_size, extension=request.extension,
-                                file_ids=request.file_ids)
+                                file_ids=file_ids)
     sources = [{
         "citation": index, "file_id": int(item["file_id"]), "name": str(item["name"]),
         "folder_name": str(item["folder_name"]), "relative_path": str(item["relative_path"]),

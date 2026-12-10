@@ -1,10 +1,10 @@
 from pathlib import Path
 
 import pytest
-from watchdog.events import FileModifiedEvent, FileMovedEvent
+from watchdog.events import DirMovedEvent, FileModifiedEvent, FileMovedEvent
 
 from recallx_api import watcher as watcher_module
-from recallx_api.storage import activity_timeline, begin_scan, finish_scan, pending_indexing_events, search_files, stage_files
+from recallx_api.storage import activity_timeline, begin_scan, finish_scan, get_curated_projects, pending_indexing_events, save_curated_projects, search_files, stage_files
 from recallx_api.watcher import FolderWatcher, _FolderHandler
 
 
@@ -78,6 +78,114 @@ def test_file_move_is_a_single_observed_activity_with_both_paths(tmp_path, monke
     assert moves[0]["related_path"] == "before.txt"
     assert moves[0]["relative_path"] == "after.txt"
     assert not any(event["event_type"] in {"created", "deleted"} for event in events)
+
+
+@pytest.mark.parametrize("cross_root", [False, True])
+def test_directory_move_preserves_nested_file_ids_and_project_members(tmp_path, monkeypatch, cross_root):
+    source_root = tmp_path / "source-library"
+    destination_root = tmp_path / "destination-library" if cross_root else source_root
+    source_root.mkdir()
+    if cross_root:
+        destination_root.mkdir()
+    source_dir = source_root / "old-project"
+    (source_dir / "nested").mkdir(parents=True)
+    contents = {"first.txt": "unique first identity", "nested/second.txt": "unique nested identity",
+                "duplicate-a.txt": "same duplicate bytes", "duplicate-b.txt": "same duplicate bytes"}
+    items = []
+    for relative, text in contents.items():
+        path = source_dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        items.append({"relative_path": f"old-project/{relative}", "name": path.name, "extension": "TXT", "category": "Document",
+                      "size_bytes": path.stat().st_size, "modified_at": "2026-01-01T00:00:00+00:00", "text_content": text,
+                      "content_hash": __import__("hashlib").sha256(text.encode()).hexdigest()})
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    scan_id = "b" * 32
+    source_id, _ = begin_scan(scan_id, source_root)
+    stage_files(scan_id, source_id, items)
+    finish_scan(scan_id, source_id, {"files_seen": 4, "supported_count": 4, "unsupported_count": 0, "total_bytes": 100,
+                                     "errors_count": 0, "file_types": {"Document": 4}})
+    destination_id = source_id
+    if cross_root:
+        dest_scan_id = "c" * 32
+        destination_id, _ = begin_scan(dest_scan_id, destination_root)
+        finish_scan(dest_scan_id, destination_id, {"files_seen": 0, "supported_count": 0, "unsupported_count": 0, "total_bytes": 0,
+                                                     "errors_count": 0, "file_types": {}})
+    old_files = search_files("identity") + search_files("duplicate bytes")
+    ids_by_name = {row["name"]: row["file_id"] for row in old_files}
+    save_curated_projects([{"id": "project-dir-move", "name": "Project move", "members": list(ids_by_name.values()), "excluded": []}])
+
+    target_dir = destination_root / "renamed-project"
+    source_dir.rename(target_dir)
+    watcher = FolderWatcher()
+    handler = _FolderHandler(watcher, source_id, source_root)
+    handler.on_moved(DirMovedEvent(str(source_dir), str(target_dir)))
+    event = next(item for item in pending_indexing_events() if item["event_type"] == "move_tree")
+    assert event["destination_folder_id"] == destination_id
+    assert event["destination_relative_path"] == "renamed-project"
+    watcher._apply((source_id, str(source_root), str(event["relative_path"]), "move_tree", True,
+                    str(event["destination_folder_id"]), str(event["destination_relative_path"])))
+
+    new_files = search_files("identity") + search_files("duplicate bytes")
+    assert {row["name"]: row["file_id"] for row in new_files} == ids_by_name
+    assert len(get_curated_projects()[0]["members"]) == 4
+    assert get_curated_projects()[0]["missing_members"] == []
+    events = [row for row in activity_timeline() if row["event_type"] == "moved"]
+    assert len(events) == 4
+    assert len({(row["folder_id"], row["relative_path"], row["related_path"]) for row in events}) == 4
+
+
+def test_directory_move_keeps_unreadable_destination_reference_and_reconciles_readable_file(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    root.mkdir()
+    old = root / "old"
+    (old / "restricted").mkdir(parents=True)
+    (old / "visible.txt").write_text("visible stable content", encoding="utf-8")
+    (old / "restricted" / "hidden.txt").write_text("hidden stable content", encoding="utf-8")
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "recallx.sqlite3"))
+    scan_id = "d" * 32
+    folder_id, _ = begin_scan(scan_id, root)
+    rows = []
+    for relative, contents in (("old/visible.txt", "visible stable content"), ("old/restricted/hidden.txt", "hidden stable content")):
+        path = root / relative
+        rows.append({"relative_path": relative, "name": path.name, "extension": "TXT", "category": "Document",
+                     "size_bytes": path.stat().st_size, "modified_at": "2026-01-01T00:00:00+00:00",
+                     "text_content": contents, "content_hash": __import__("hashlib").sha256(contents.encode()).hexdigest()})
+    stage_files(scan_id, folder_id, rows)
+    finish_scan(scan_id, folder_id, {"files_seen": 2, "supported_count": 2, "unsupported_count": 0, "total_bytes": 44,
+                                     "errors_count": 0, "file_types": {"Document": 2}})
+    projects = save_curated_projects([{"id": "partial-move", "name": "Partial move", "members": [row["file_id"] for row in search_files("stable content")], "excluded": []}])
+    ids = {row["name"]: row["file_id"] for row in search_files("stable content")}
+
+    destination = root / "new"
+    old.rename(destination)
+    watcher = FolderWatcher()
+    handler = _FolderHandler(watcher, folder_id, root)
+    handler.on_moved(DirMovedEvent(str(old), str(destination)))
+    event = next(item for item in pending_indexing_events() if item["event_type"] == "move_tree")
+    real_walk = watcher_module.os.walk
+
+    def partially_visible_walk(path, onerror=None, **kwargs):
+        def fail(error):
+            if onerror:
+                onerror(error)
+        for current, directories, files in real_walk(path, onerror=fail, **kwargs):
+            if Path(current) == destination and "restricted" in directories:
+                directories.remove("restricted")
+                fail(PermissionError(13, "inaccessible", str(destination / "restricted")))
+            yield current, directories, files
+
+    monkeypatch.setattr(watcher_module.os, "walk", partially_visible_walk)
+    watcher._apply((folder_id, str(root), str(event["relative_path"]), "move_tree", True,
+                    str(event["destination_folder_id"]), str(event["destination_relative_path"])))
+    visible = search_files("visible stable")
+    hidden = search_files("hidden stable")
+    assert visible[0]["file_id"] == ids["visible.txt"]
+    assert hidden[0]["file_id"] == ids["hidden.txt"]
+    project = get_curated_projects()[0]
+    assert len(project["members"]) == 2
+    assert project["missing_members"] == []
+    assert projects[0]["id"] == project["id"]
 
 
 def test_locked_or_failing_incremental_extraction_keeps_previous_index(tmp_path, monkeypatch) -> None:

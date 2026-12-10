@@ -1,0 +1,49 @@
+{
+  "date": "2026-12-10",
+  "purpose": "One-run actual Apache Tika extraction smoke check through RecallX's text extraction pipeline; not a performance guarantee.",
+  "platform": {
+    "os_version": "Windows 10.0.26200.0",
+    "cpu": null,
+    "ram_gib": null,
+    "hardware_note": "WMI/CIM hardware inventory was unavailable in this execution environment.",
+    "java": "23.0.1",
+    "tika": "4.3.0"
+  },
+  "artifact": {
+    "official_zip_bytes": 61388952,
+    "sha512": "f5a54606a384f9658c33227630e7daa40589cfc74d852749c726a8bfbbcf6bb6566f4cb77880c1697b7e0eed3f1d5fa510bb1ffc9249793282b8239513036a61",
+    "installed_runtime_bytes_without_plugins": 66034286
+  },
+  "fixtures": [
+    {
+      "source": "Apache Tika test-documents/test.doc",
+      "input_bytes": 9216,
+      "extracted_characters": 4,
+      "elapsed_ms_single_run": 2133.9,
+      "result": "passed",
+      "text_sample": "test"
+    },
+    {
+      "source": "Apache Tika test-documents/testPPT.ppt",
+      "input_bytes": 16384,
+      "extracted_characters": 86,
+      "elapsed_ms_single_run": 1722.0,
+      "result": "passed",
+      "text_sample": "Sample Powerpoint Slide; Created with Microsoft; Powerpoint X for Mac; Service Release 1"
+    },
+    {
+      "source": "Apache Tika test-documents/testEXCEL.xls",
+      "input_bytes": 13824,
+      "extracted_characters": 275,
+      "elapsed_ms_single_run": 1721.7,
+      "result": "passed",
+      "text_sample": "Feuil1; Sample Excel Worksheet - Numbers and their Squares; Number Square; 1 1; 2 4; 3 9"
+    }
+  ],
+  "limitations": [
+    "One small upstream fixture per legacy format; no statistical sample or large-file stress test.",
+    "Elapsed time includes starting a separate Java process for each file.",
+    "Actual parser extraction was performed on this workstation. The application installer and another Windows device still require manual verification.",
+    "The fixtures were temporary and are not committed to this repository."
+  ]
+}

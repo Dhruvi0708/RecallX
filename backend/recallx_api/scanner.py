@@ -7,11 +7,13 @@ import threading
 import fnmatch
 import functools
 import hashlib
+import inspect
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
 from recallx_api.text_extraction import extract_content_details
+from recallx_api import legacy_office
 from recallx_api.visual_search import dominant_color, perceptual_hash
 from recallx_api.storage import get_cached_extraction, save_cached_extraction
 
@@ -115,6 +117,7 @@ def scan_folder(
     batch: list[dict[str, object]] = []
     preserve_paths: list[dict[str, object]] = []
     last_progress = 0
+    legacy_tika_ready: bool | None = None
 
     while folders and not cancelled.is_set():
         current = folders.pop()
@@ -184,13 +187,21 @@ def scan_folder(
                             batch = []
                         continue
                     try:
-                        cacheable = extension in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} and metadata["content_hash"]
+                        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_tika_ready is None:
+                            legacy_tika_ready = legacy_office.is_ready()
+                        cacheable = (extension in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} or
+                                     extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_tika_ready) and metadata["content_hash"]
                         cached = get_cached_extraction(str(metadata["content_hash"]), extension) if cacheable else None
                         if cached is not None:
                             text_content, ocr_lines, page_texts = cached
                         else:
-                            text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
-                            if cacheable:
+                            extraction_parameters = inspect.signature(extract_content_details).parameters.values()
+                            accepts_cancel = any(parameter.name == "cancel" or parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in extraction_parameters)
+                            if accepts_cancel:
+                                text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path), cancel=cancelled)
+                            else:
+                                text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
+                            if cacheable and (extension not in legacy_office.LEGACY_OFFICE_EXTENSIONS or bool(text_content)):
                                 save_cached_extraction(str(metadata["content_hash"]), extension, (text_content, ocr_lines, page_texts))
                         if changed_during_read():
                             errors_count += 1
@@ -267,7 +278,22 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
     if category is None:
         return None
     before = resolved_path.stat()
-    text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
+    content_hash = _content_hash(resolved_path, before.st_size)
+    if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_office.is_ready() and content_hash:
+        cached = get_cached_extraction(content_hash, extension)
+    else:
+        cached = None
+    if cached is None:
+        extraction_parameters = inspect.signature(extract_content_details).parameters.values()
+        accepts_cancel = any(parameter.name == "cancel" or parameter.kind == inspect.Parameter.VAR_KEYWORD for parameter in extraction_parameters)
+        if accepts_cancel:
+            text_content, ocr_lines, page_texts = extract_content_details(resolved_path, cancel=None)
+        else:
+            text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
+        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and text_content and content_hash:
+            save_cached_extraction(content_hash, extension, (text_content, ocr_lines, page_texts))
+    else:
+        text_content, ocr_lines, page_texts = cached
     after = resolved_path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise OSError("File changed while it was being indexed; the watcher will retry.")
@@ -278,7 +304,7 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
         "category": category,
         "size_bytes": after.st_size,
         "modified_at": datetime.fromtimestamp(after.st_mtime, timezone.utc).isoformat(),
-        "content_hash": _content_hash(resolved_path, after.st_size),
+        "content_hash": content_hash,
         "text_content": text_content,
         "ocr_lines": ocr_lines,
         "page_texts": page_texts,

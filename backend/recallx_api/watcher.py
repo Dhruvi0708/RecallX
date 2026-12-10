@@ -17,6 +17,7 @@ from recallx_api.scanner import index_file, is_excluded, resolve_folder, SKIPPED
 from recallx_api.storage import (
     complete_indexing_event, enqueue_indexing_event, fail_indexing_event, indexing_queue_status,
     indexed_file_metadata, list_watched_folders, pending_indexing_events, record_activity_event, record_activity_move, remove_watched_path, upsert_watched_file,
+    move_indexed_file, clear_indexing_events_under,
 )
 
 REMOTE_RECONCILE_INTERVAL_SECONDS = 300
@@ -77,6 +78,29 @@ class _FolderHandler(FileSystemEventHandler):
 
     def on_moved(self, event: FileSystemEvent) -> None:
         destination = getattr(event, "dest_path", "")
+        if event.is_directory and destination:
+            try:
+                source_relative = Path(event.src_path).relative_to(self.root).as_posix()
+            except ValueError:
+                source_relative = ""
+            candidates: list[tuple[int, str, Path, str]] = []
+            if source_relative:
+                for folder in list_watched_folders():
+                    try:
+                        destination_root = resolve_folder(str(folder["path"]))
+                        destination_relative = Path(destination).relative_to(destination_root).as_posix()
+                    except (ValueError, OSError, RuntimeError):
+                        continue
+                    candidates.append((len(destination_root.parts), str(folder["folder_id"]), destination_root, destination_relative))
+            if candidates:
+                _, destination_folder_id, destination_root, destination_relative = max(candidates, key=lambda item: item[0])
+                ignored_parts = Path(source_relative).parts + Path(destination_relative).parts
+                if (not any(part.casefold() in SKIPPED_DIRECTORIES for part in ignored_parts)
+                        and not is_excluded(self.root, Path(event.src_path))
+                        and not is_excluded(destination_root, Path(destination))):
+                    self.service.enqueue(self.folder_id, str(self.root), source_relative, "move_tree", True,
+                                         destination_folder_id, destination_relative)
+                    return
         if not event.is_directory and destination:
             try:
                 source_relative = Path(event.src_path).relative_to(self.root).as_posix()
@@ -110,9 +134,10 @@ class FolderWatcher:
         self.last_remote_reconcile = 0.0
         self.on_index_change: Callable[[], None] | None = None
 
-    def enqueue(self, folder_id: str, root: str, relative: str, kind: str, is_directory: bool) -> None:
+    def enqueue(self, folder_id: str, root: str, relative: str, kind: str, is_directory: bool,
+                destination_folder_id: str | None = None, destination_relative_path: str | None = None) -> None:
         del root  # The canonical folder path is loaded from the database when work is applied.
-        enqueue_indexing_event(folder_id, relative, kind, is_directory)
+        enqueue_indexing_event(folder_id, relative, kind, is_directory, destination_folder_id, destination_relative_path)
 
     def start(self) -> None:
         if self.worker and self.worker.is_alive():
@@ -258,10 +283,80 @@ class FolderWatcher:
             else:
                 self.watch(folder_id, folder_path)
 
-    def _apply(self, event: tuple[str, str, str, str, bool]) -> None:
+    def _apply(self, event: tuple[str, str, str, str, bool] | tuple[str, str, str, str, bool, str | None, str | None]) -> None:
         folder_id, root_text, relative, kind, is_directory = event[:5]
+        destination_folder_id = event[5] if len(event) > 5 else None
+        destination_relative_path = event[6] if len(event) > 6 else None
         root = Path(root_text)
         target = root / relative
+        if kind == "move_tree" and is_directory:
+            watched = {str(item["folder_id"]): Path(str(item["path"])) for item in list_watched_folders()}
+            destination_folder = watched.get(str(destination_folder_id)) if destination_folder_id else None
+            if destination_folder is None or not destination_relative_path:
+                return
+            try:
+                destination_root = resolve_folder(str(destination_folder))
+                destination = (destination_root / destination_relative_path).resolve(strict=True)
+                if not destination.is_dir() or not destination.is_relative_to(destination_root):
+                    return
+            except (OSError, RuntimeError, ValueError):
+                return
+
+            # Older child notifications are superseded by this full subtree pass.
+            # Clear them before walking so fresh writes arriving during the pass stay queued.
+            clear_indexing_events_under(folder_id, relative)
+            clear_indexing_events_under(str(destination_folder_id), str(destination_relative_path))
+            prefix = relative.replace("\\", "/").strip("/").casefold()
+            known = indexed_file_metadata(folder_id)
+            source_rows: dict[str, tuple[str, dict[str, object]]] = {}
+            for source_path, metadata in known.items():
+                normalized = source_path.replace("\\", "/").casefold()
+                if normalized.startswith(prefix.rstrip("/") + "/"):
+                    source_rows[normalized] = (source_path, metadata)
+            discovered: dict[str, Path] = {}
+            inaccessible: list[str] = []
+
+            def on_walk_error(error: OSError) -> None:
+                failed = Path(error.filename) if error.filename else destination
+                try:
+                    inaccessible.append(failed.relative_to(destination).as_posix().replace("\\", "/").casefold())
+                except ValueError:
+                    inaccessible.append("")
+                self._record_error(error)
+
+            for current, directory_names, file_names in os.walk(destination, onerror=on_walk_error):
+                directory_names[:] = [name for name in directory_names if name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(destination_root, Path(current) / name)]
+                for name in file_names:
+                    path = Path(current) / name
+                    if not is_excluded(destination_root, path) and path.suffix.casefold() in SUPPORTED_TYPES:
+                        discovered[path.relative_to(destination).as_posix().casefold()] = path
+
+            matched_source: set[str] = set()
+            seen_destination: set[str] = set()
+            for suffix, path in discovered.items():
+                destination_path = (Path(destination_relative_path) / Path(path.relative_to(destination))).as_posix()
+                item = index_file(destination_root, path)
+                if not item:
+                    continue
+                seen_destination.add(destination_path.replace("\\", "/").casefold())
+                source_path = (Path(relative) / Path(suffix)).as_posix().replace("\\", "/")
+                source_key = source_path.casefold()
+                prior = source_rows.get(source_key)
+                if prior and prior[1].get("content_hash") and move_indexed_file(
+                        folder_id, prior[0], str(destination_folder_id), item, str(prior[1]["content_hash"])):
+                    matched_source.add(source_key)
+                    record_activity_move(str(destination_folder_id), prior[0], destination_path)
+                else:
+                    upsert_watched_file(str(destination_folder_id), item)
+                    record_activity_event(str(destination_folder_id), destination_path, "created", str(item.get("content_hash") or "") or None)
+
+            for source_key, (source_path, _) in source_rows.items():
+                suffix = source_key[len(prefix.rstrip("/") + "/"):]
+                blocked = any(not folder or folder == suffix or suffix.startswith(folder.rstrip("/") + "/") for folder in inaccessible)
+                if source_key not in matched_source and not blocked:
+                    remove_watched_path(folder_id, source_path)
+
+            return
         if kind in {"delete", "move_delete"}:
             metadata = indexed_file_metadata(folder_id)
             prior = next((item for path, item in metadata.items() if path.replace("\\", "/").casefold() == relative.casefold()), None)
@@ -344,7 +439,9 @@ class FolderWatcher:
                     if folder is None:
                         complete_indexing_event(int(event["id"]), str(event["queued_at"]))
                         continue
-                    self._apply((folder_id, folder["path"], str(event["relative_path"]), str(event["event_type"]), bool(event["is_directory"])))
+                    self._apply((folder_id, folder["path"], str(event["relative_path"]), str(event["event_type"]), bool(event["is_directory"]),
+                                 str(event["destination_folder_id"]) if event.get("destination_folder_id") else None,
+                                 str(event["destination_relative_path"]) if event.get("destination_relative_path") else None))
                     complete_indexing_event(int(event["id"]), str(event["queued_at"]))
                     if str(event["event_type"]) in {"sync", "sync_tree", "move_sync"} and self.on_index_change:
                         self.on_index_change()
