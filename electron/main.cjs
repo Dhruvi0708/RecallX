@@ -2,7 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, globalShortcut, Tray, Menu, nativeI
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawn } = require('node:child_process')
-const { randomBytes, randomUUID } = require('node:crypto')
+const { randomBytes, randomUUID, createHash } = require('node:crypto')
 const { fileURLToPath } = require('node:url')
 const { recallxDataDirectory } = require('./app-data.cjs')
 const { canOpenIndexedFile } = require('./file-policy.cjs')
@@ -406,7 +406,16 @@ ipcMain.handle('recallx:transcription-model-remove', async event => {
 
 ipcMain.handle('recallx:privacy-ollama-pull', async event => {
   assertTrustedSender(event)
+  const status = await callLocalApi('/api/answers/status')
+  const answer = await dialog.showMessageBox(mainWindow, { type: 'question', buttons: ['Download local model', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Download Ollama model?', message: `Download ${status.model_name} through Ollama?`, detail: 'The model is stored by Ollama on this computer. The download uses your internet connection and may require several gigabytes of disk space. RecallX will not install Ollama.' })
+  if (answer.response !== 0) return false
   return callLocalApi('/api/privacy/ollama/pull', { method: 'POST' })
+})
+
+ipcMain.handle('recallx:privacy-ollama-select-model', async (event, modelName) => {
+  assertTrustedSender(event)
+  if (typeof modelName !== 'string' || modelName.length > 100) throw new Error('Choose a valid installed model.')
+  return callLocalApi('/api/privacy/ollama/model', { method: 'PUT', headers: apiHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ model_name: modelName }) })
 })
 
 ipcMain.handle('recallx:privacy-ollama-pull-status', async (event, jobId) => {
@@ -646,6 +655,16 @@ async function indexedFileLocation(event, fileId) {
   return callLocalApi(`/api/files/${fileId}/location`)
 }
 
+function hashLocalFile(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const input = fs.createReadStream(filePath)
+    input.on('data', chunk => hash.update(chunk))
+    input.on('error', reject)
+    input.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
 ipcMain.handle('recallx:open-file', async (event, fileId) => {
   const { path: filePath, extension } = await indexedFileLocation(event, fileId)
   if (!canOpenIndexedFile(extension)) throw new Error('RecallX blocks opening executable or unsupported file types. Reveal the file in its folder if you need to inspect it.')
@@ -690,20 +709,24 @@ ipcMain.handle('recallx:file-annotation', async (event, fileId, annotation) => {
 })
 
 ipcMain.handle('recallx:move-to-trash', async (event, fileId) => {
-  const { path: filePath } = await indexedFileLocation(event, fileId)
+  const identity = await indexedFileLocation(event, fileId)
+  const { path: filePath } = identity
+  if (!identity.content_hash || !/^[a-f\d]{64}$/i.test(identity.content_hash)) throw new Error('RecallX cannot verify this file against its indexed content. Rescan the folder before cleanup.')
   const sensitivePath = /(?:^|[\\/])(?:\.ssh|\.aws|\.gnupg|credentials?|private[_ -]?keys?|recovery|wallet|passwords?|secrets?)(?:[\\/]|$)|(?:password|private[_ -]?key|recovery[_ -]?phrase|tax[_ -]?(?:return|document)|bank[_ -]?statement)/i
   if (sensitivePath.test(filePath)) throw new Error('RecallX protects this file because its name or folder may contain sensitive data.')
   let before
   try { before = fs.statSync(filePath) } catch { throw new Error('This file is no longer accessible. Refresh the library before trying again.') }
   if (!before.isFile()) throw new Error('Only regular files can be moved to the Recycle Bin.')
+  if (before.size !== Number(identity.size_bytes) || await hashLocalFile(filePath) !== identity.content_hash) throw new Error('This file changed since RecallX indexed it. Rescan the folder and review it again.')
   const answer = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Move to Recycle Bin', 'Cancel'], defaultId: 1, cancelId: 1, title: 'Move file to Recycle Bin?', message: 'Move this file to the Windows Recycle Bin?', detail: filePath })
   if (answer.response !== 0) return false
   const latest = await indexedFileLocation(event, fileId)
-  if (path.resolve(latest.path) !== path.resolve(filePath)) throw new Error('This file’s indexed location changed after review. Refresh the library and review it again.')
+  if (path.resolve(latest.path) !== path.resolve(filePath) || latest.content_hash !== identity.content_hash || Number(latest.size_bytes) !== Number(identity.size_bytes)) throw new Error('This file’s indexed identity changed after review. Refresh the library and review it again.')
   let current
   try { current = fs.statSync(filePath) } catch { throw new Error('This file became unavailable before it could be recycled.') }
   if (!current.isFile() || current.size !== before.size || current.mtimeMs !== before.mtimeMs) throw new Error('This file changed after the review. Refresh the library and review it again.')
   const sizeBytes = current.size
+  if (await hashLocalFile(filePath) !== latest.content_hash) throw new Error('This file changed after the review. Refresh the library and review it again.')
   await shell.trashItem(filePath)
   let cleanupWarning
   try { await callLocalApi(`/api/files/${fileId}`, { method: 'DELETE' }) }

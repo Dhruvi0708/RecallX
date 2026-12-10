@@ -1634,9 +1634,39 @@ def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     return target, str(row["extension"]).casefold()
 
 
+def get_indexed_file_identity(file_id: int) -> dict[str, object] | None:
+    """Resolve the indexed path and immutable content identity for destructive actions."""
+    with _connect() as connection:
+        row = connection.execute(
+            "SELECT folders.path AS folder_path, files.relative_path, files.extension, files.size_bytes, files.content_hash "
+            "FROM files JOIN folders ON folders.id=files.folder_id WHERE files.id=?", (file_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    root = Path(str(row["folder_path"])).resolve(strict=True)
+    target = (root / str(row["relative_path"])).resolve(strict=True)
+    target.relative_to(root)
+    if not target.is_file():
+        raise OSError("The indexed file is no longer a regular file.")
+    return {"path": str(target), "extension": str(row["extension"]).casefold(),
+            "size_bytes": int(row["size_bytes"]), "content_hash": str(row["content_hash"] or "")}
+
+
 def remove_indexed_file(file_id: int) -> bool:
     """Remove one file's local index entry after the desktop app moves it to the OS trash."""
     with _connect() as connection:
+        prior = connection.execute("SELECT folder_id,relative_path,content_hash FROM files WHERE id=?", (file_id,)).fetchone()
+        if prior:
+            preferences = {row["key"]: row["value"] for row in connection.execute(
+                "SELECT key,value FROM user_settings WHERE key IN ('activity_tracking','activity_retention_days')")}
+            if preferences.get("activity_tracking", "true") == "true":
+                connection.execute(
+                    "INSERT INTO activity_events(folder_id,relative_path,event_type,observed_at,content_hash) VALUES (?,?, 'deleted', ?,?)",
+                    (str(prior["folder_id"]), str(prior["relative_path"]), _utc_now(), prior["content_hash"]),
+                )
+                retention = max(1, min(3650, int(preferences.get("activity_retention_days", "90"))))
+                connection.execute("DELETE FROM activity_events WHERE observed_at<?",
+                                   ((datetime.now(timezone.utc) - timedelta(days=retention)).isoformat(),))
         cursor = connection.execute("DELETE FROM files WHERE id=?", (file_id,))
         if cursor.rowcount:
             connection.execute("UPDATE semantic_state SET status=CASE WHEN status IN ('ready', 'needs_refresh') THEN 'needs_refresh' ELSE status END, updated_at=? WHERE id=1", (_utc_now(),))
@@ -2004,6 +2034,18 @@ def set_video_frame_interval(seconds: int) -> int:
     with _connect() as connection:
         connection.execute("INSERT INTO user_settings(key,value) VALUES ('video_frame_interval_seconds',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(seconds),))
     return seconds
+
+
+def get_answer_model_preference(default: str) -> str:
+    with _connect() as connection:
+        row = connection.execute("SELECT value FROM user_settings WHERE key='ollama_answer_model'").fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_answer_model_preference(model_name: str) -> None:
+    with _connect() as connection:
+        connection.execute("INSERT INTO user_settings(key,value) VALUES ('ollama_answer_model',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                           (model_name,))
 
 
 def video_files_to_index(model_name: str, sampling_interval: int, after_file_id: int = 0, limit: int = 4) -> list[dict[str, object]]:

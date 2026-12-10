@@ -13,7 +13,7 @@ import mailbox
 import re
 import hashlib
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from collections import Counter, defaultdict
 import hmac
 import importlib.util
@@ -44,7 +44,7 @@ from recallx_api.embeddings import MODEL_NAME, prepare_model, clear_model_cache,
 from recallx_api import text_extraction
 from recallx_api import managed_imports
 from recallx_api.storage import (
-    begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_saved_scan, indexed_file_metadata,
+    begin_scan, begin_semantic_index, end_scan, finish_scan, get_indexed_file_path, get_indexed_file_identity, get_saved_scan, indexed_file_metadata,
     create_smart_collection, delete_smart_collection, get_semantic_status, list_folders, list_smart_collections,
     get_image_hash, list_visual_candidates, save_semantic_chunks, search_files, semantic_files_to_index, set_image_hash, timeline_files,
     semantic_search as query_semantic_index, set_semantic_state, stage_files, get_indexed_file_text,
@@ -63,6 +63,7 @@ from recallx_api.storage import (
     clear_visual_embeddings, clear_media_transcripts,
     video_files_to_index, video_index_totals, save_video_frame_index, video_frame_embedding_search,
     get_video_frame_interval, set_video_frame_interval,
+    get_answer_model_preference, set_answer_model_preference,
     save_curated_projects, get_curated_projects,
     list_managed_imports, managed_import_by_hash, managed_import_item_hashes,
     create_managed_import, managed_import, delete_managed_import,
@@ -124,6 +125,10 @@ class ImportConfirmRequest(BaseModel):
 
 class VideoSamplingRequest(BaseModel):
     interval_seconds: int = Field(ge=5, le=120)
+
+
+class AnswerModelRequest(BaseModel):
+    model_name: str = Field(min_length=1, max_length=100)
 
 
 class CuratedProjectsRequest(BaseModel):
@@ -873,7 +878,7 @@ def get_local_model_storage() -> dict[str, object]:
                                     "cache_bytes": transcription.model_cache_bytes(),
                                     "approx_download_bytes": transcription.MODEL_DOWNLOAD_BYTES,
                                     "enabled": preferences["transcription_enabled"], **transcript_totals},
-            "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL,
+            "ollama_installed": ollama["ollama_installed"], "ollama_running": ollama["ollama_running"], "ollama_models": ollama["models"], "answer_model": _LOCAL_MODEL,
             "legacy_office": legacy_office.get_status()}
 
 
@@ -1566,7 +1571,17 @@ def discover_declutter() -> dict[str, object]:
 
 @app.get("/api/discover/rediscovery", tags=["memory rediscovery"])
 def discover_rediscovery() -> dict[str, object]:
-    files = [item for item in explore_files(1600) if item["text"].strip()]
+    files = []
+    for item in explore_files(1600):
+        if not str(item["text"]).strip():
+            continue
+        try:
+            if get_indexed_file_path(int(item["file_id"])) is None:
+                continue
+        except (OSError, ValueError, RuntimeError):
+            # An inaccessible or removed source is not a useful rediscovery card.
+            continue
+        files.append(item)
     now = datetime.now(timezone.utc)
     old_files: list[dict[str, object]] = []
     recent_files: list[dict[str, object]] = []
@@ -1574,12 +1589,14 @@ def discover_rediscovery() -> dict[str, object]:
     for item in files:
         try:
             modified = datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))
+            if modified.tzinfo is None:
+                modified = modified.replace(tzinfo=timezone.utc)
         except ValueError:
             continue
         age = (now - modified).days
         if age >= 120:
             old_files.append(item)
-        if age <= 30:
+        if 0 <= age <= 30:
             recent_files.append(item)
         if modified.month == now.month and modified.day == now.day and age >= 365:
             on_this_day.append({**item, "years_ago": max(1, age // 365)})
@@ -1588,19 +1605,65 @@ def discover_rediscovery() -> dict[str, object]:
     saved_topics = {tag.casefold() for item in saved_memories for tag in item["tags"]}
     for item in saved_memories:
         saved_topics.update(_explore_terms(f"{item['name']} {item['note']}", 12))
-    forgotten = sorted((item for item in old_files if int(item["file_id"]) not in pinned_ids), key=lambda item: str(item["modified_at"]))[:30]
+    projects = get_curated_projects()
+    project_memberships: dict[int, list[str]] = defaultdict(list)
+    for project in projects:
+        for file_id in project.get("members", []):
+            project_memberships[int(file_id)].append(str(project.get("name") or "Saved project"))
+    observed_counts: Counter[int] = Counter()
+    for event in activity_timeline(1000):
+        file_id = event.get("file_id")
+        if file_id is None:
+            continue
+        try:
+            event_time = datetime.fromisoformat(str(event.get("observed_at") or "").replace("Z", "+00:00"))
+            if event_time.tzinfo is None:
+                event_time = event_time.replace(tzinfo=timezone.utc)
+            if timedelta(0) <= now - event_time <= timedelta(days=30):
+                observed_counts[int(file_id)] += 1
+        except ValueError:
+            continue
+    on_this_day_ids = {int(item["file_id"]) for item in on_this_day}
+    forgotten = sorted((item for item in old_files if int(item["file_id"]) not in pinned_ids and int(item["file_id"]) not in on_this_day_ids), key=lambda item: str(item["modified_at"]))[:30]
     weekly_candidates = []
     for item in files:
         try:
-            age_days = (now - datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))).days
+            modified = datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))
+            if modified.tzinfo is None:
+                modified = modified.replace(tzinfo=timezone.utc)
+            age_days = (now - modified).days
         except ValueError:
             continue
-        if 1 <= age_days <= 90 and int(item["file_id"]) not in pinned_ids:
+        file_id = int(item["file_id"])
+        if 1 <= age_days <= 90 and file_id not in pinned_ids and file_id not in on_this_day_ids:
             topics = set(_explore_terms(f"{item['name']} {item['text']}", 30))
             affinity = len(topics & saved_topics)
-            weekly_candidates.append((affinity * 4 + max(0, 30 - age_days) / 30, item))
+            project_affinity = sum(1 for project in projects if file_id in {int(value) for value in project.get("members", [])})
+            activity_bonus = min(3, observed_counts[file_id]) * 0.35
+            weekly_candidates.append((affinity * 4 + project_affinity * 2 + activity_bonus + max(0, 30 - age_days) / 30, item, affinity, project_affinity, observed_counts[file_id]))
     weekly_candidates.sort(key=lambda pair: (pair[0], str(pair[1]["modified_at"])), reverse=True)
+    weekly_selected = []
+    selected_ids: set[int] = set()
+    selected_folders: set[str] = set()
+    for candidate in weekly_candidates:
+        item = candidate[1]
+        file_id = int(item["file_id"])
+        folder = str(item.get("folder_id") or item.get("folder_name") or "")
+        if file_id not in selected_ids and folder not in selected_folders:
+            weekly_selected.append(candidate)
+            selected_ids.add(file_id)
+            selected_folders.add(folder)
+        if len(weekly_selected) >= 5:
+            break
+    if len(weekly_selected) < 5:
+        for candidate in weekly_candidates:
+            if int(candidate[1]["file_id"]) not in selected_ids:
+                weekly_selected.append(candidate)
+                selected_ids.add(int(candidate[1]["file_id"]))
+            if len(weekly_selected) >= 5:
+                break
     connections = []
+    used_recent_ids: set[int] = set()
     term_map = {int(item["file_id"]): set(_explore_terms(f"{item['name']} {item['text']}", 30)) for item in [*forgotten[:100], *recent_files]}
     for old in forgotten[:100]:
         old_terms = term_map.get(int(old["file_id"]), set())
@@ -1609,20 +1672,54 @@ def discover_rediscovery() -> dict[str, object]:
         best = None
         best_score = 0.0
         for recent in recent_files:
-            if recent["file_id"] == old["file_id"]:
+            if recent["file_id"] == old["file_id"] or int(recent["file_id"]) in used_recent_ids:
                 continue
             recent_terms = term_map.get(int(recent["file_id"]), set())
+            shared_projects = set(project_memberships.get(int(old["file_id"]), [])) & set(project_memberships.get(int(recent["file_id"]), []))
             score = len(old_terms & recent_terms) / max(1, len(old_terms | recent_terms))
+            if shared_projects:
+                score = max(score, 0.18)
             if score > best_score:
-                best, best_score = recent, score
+                best, best_score = (recent, shared_projects), score
         if best and best_score >= 0.12:
+            recent, shared_projects = best
+            shared_topics = sorted(old_terms & term_map.get(int(recent["file_id"]), set()))[:5]
+            explanation = (f"Both files are in {', '.join(sorted(shared_projects)[:2])}." if shared_projects else f"Shared topics: {', '.join(shared_topics[:3])}.")
+            if observed_counts[int(recent["file_id"])]:
+                explanation += f" RecallX observed {observed_counts[int(recent['file_id'])]} recent change(s) to the newer file."
             connections.append({"older": {key: old[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at")},
-                                "recent": {key: best[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at")},
-                                "topics": sorted(old_terms & term_map.get(int(best["file_id"]), set()))[:5], "score": round(best_score, 3)})
+                                "recent": {key: recent[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at")},
+                                "topics": shared_topics, "score": round(best_score, 3), "explanation": explanation})
+            used_recent_ids.add(int(recent["file_id"]))
     connections.sort(key=lambda item: float(item["score"]), reverse=True)
-    return {"forgotten": [{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")} for item in forgotten],
-            "connections": connections[:30], "on_this_day": [{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "years_ago")} for item in on_this_day[:30]],
-            "weekly": [{**{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")}, "affinity_score": round(score, 2)} for score, item in weekly_candidates[:5]]}
+    forgotten_results = []
+    for item in forgotten:
+        file_id = int(item["file_id"])
+        modified = datetime.fromisoformat(str(item["modified_at"]).replace("Z", "+00:00"))
+        if modified.tzinfo is None:
+            modified = modified.replace(tzinfo=timezone.utc)
+        reason = f"Not updated for {(now - modified).days} days."
+        if project_memberships.get(file_id):
+            reason += f" Saved in {project_memberships[file_id][0]}."
+        forgotten_results.append({**{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")}, "explanation": reason})
+    weekly_results = []
+    for score, item, topic_affinity, project_affinity, observed_count in weekly_selected:
+        reasons = []
+        if topic_affinity:
+            reasons.append(f"{topic_affinity} topic(s) overlap with memories you saved")
+        if project_affinity:
+            reasons.append("belongs to a saved project")
+        if observed_count:
+            reasons.append(f"changed in {observed_count} observed activity event(s)")
+        if not reasons:
+            reasons.append("recently modified indexed file")
+        weekly_results.append({**{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "size_bytes")}, "affinity_score": round(score, 2), "explanation": "; ".join(reasons)})
+    on_this_day_results = [{**{key: item[key] for key in ("file_id", "name", "folder_name", "relative_path", "modified_at", "years_ago")},
+                            "explanation": f"File metadata shows this document was last changed on {item['modified_at'][:10]} — {item['years_ago']} year(s) ago; this is not a reconstruction of its contents."}
+                           for item in on_this_day[:30]]
+    return {"forgotten": forgotten_results,
+            "connections": connections[:30], "on_this_day": on_this_day_results,
+            "weekly": weekly_results}
 
 
 @app.get("/api/discover/favorites", tags=["library"])
@@ -1816,7 +1913,8 @@ def search_hybrid(
     return results[:100]
 
 
-_LOCAL_MODEL = os.environ.get("RECALLX_LOCAL_MODEL", "qwen2.5:1.5b-instruct")
+_DEFAULT_LOCAL_MODEL = os.environ.get("RECALLX_LOCAL_MODEL", "qwen2.5:1.5b-instruct")
+_LOCAL_MODEL = _DEFAULT_LOCAL_MODEL
 _OLLAMA_URL = "http://127.0.0.1:11434"
 _OLLAMA_PULL_JOBS: dict[str, dict[str, object]] = {}
 _OLLAMA_PULL_LOCK = threading.Lock()
@@ -1824,15 +1922,37 @@ _OLLAMA_PULL_LOCK = threading.Lock()
 
 @app.get("/api/answers/status", tags=["answers"])
 def local_answer_status() -> dict[str, object]:
+    global _LOCAL_MODEL
+    _LOCAL_MODEL = get_answer_model_preference(_DEFAULT_LOCAL_MODEL)
+    ollama_installed = bool(shutil.which("ollama")) or any(candidate.is_file() for candidate in (
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe",
+        Path("C:/Program Files/Ollama/ollama.exe"),
+    ))
     try:
         response = httpx.get(f"{_OLLAMA_URL}/api/tags", timeout=1.5)
         response.raise_for_status()
         models = response.json().get("models", [])
         installed = any(model.get("name") == _LOCAL_MODEL or model.get("model") == _LOCAL_MODEL for model in models)
         summaries = [{"name": str(model.get("name", model.get("model", ""))), "size": int(model.get("size", 0)), "modified_at": str(model.get("modified_at", ""))} for model in models if model.get("name") or model.get("model")]
-        return {"status": "ready" if installed else "model_missing", "model_name": _LOCAL_MODEL, "ollama_running": True, "model_installed": installed, "models": summaries}
+        return {"status": "ready" if installed else "model_missing", "model_name": _LOCAL_MODEL, "ollama_installed": ollama_installed, "ollama_running": True, "model_installed": installed, "models": summaries}
     except (httpx.HTTPError, ValueError):
-        return {"status": "ollama_missing", "model_name": _LOCAL_MODEL, "ollama_running": False, "model_installed": False, "models": []}
+        return {"status": "ollama_missing", "model_name": _LOCAL_MODEL, "ollama_installed": ollama_installed, "ollama_running": False, "model_installed": False, "models": []}
+
+
+@app.put("/api/privacy/ollama/model", tags=["privacy"])
+def select_ollama_answer_model(request: AnswerModelRequest) -> dict[str, str]:
+    model_name = request.model_name.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", model_name):
+        raise HTTPException(status_code=422, detail="Choose a valid installed Ollama model name.")
+    status = local_answer_status()
+    if not status["ollama_running"]:
+        raise HTTPException(status_code=503, detail="Start Ollama before selecting an answer model.")
+    if not any(model["name"] == model_name for model in status["models"]):
+        raise HTTPException(status_code=404, detail="That model is not installed in Ollama. RecallX never downloads a model during selection.")
+    set_answer_model_preference(model_name)
+    global _LOCAL_MODEL
+    _LOCAL_MODEL = model_name
+    return {"model_name": model_name}
 
 
 def _pull_ollama_model(job_id: str, model_name: str) -> None:
@@ -1889,6 +2009,8 @@ def get_ollama_model_pull(job_id: str) -> dict[str, object]:
 def remove_ollama_model(model_name: str) -> dict[str, bool]:
     if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", model_name):
         raise HTTPException(status_code=422, detail="Choose a valid Ollama model name.")
+    if model_name == _LOCAL_MODEL:
+        raise HTTPException(status_code=409, detail="Select a different local answer model before removing the active model.")
     try:
         response = httpx.request("DELETE", f"{_OLLAMA_URL}/api/delete", json={"name": model_name}, timeout=30)
         response.raise_for_status()
@@ -2151,10 +2273,10 @@ def get_media_transcript(file_id: int) -> dict[str, object]:
 def indexed_file_location(file_id: int) -> dict[str, str]:
     """Return the verified path to Electron's main process for native open/reveal actions."""
     try:
-        indexed = get_indexed_file_path(file_id)
+        indexed = get_indexed_file_identity(file_id)
         if indexed is None:
             raise HTTPException(status_code=404, detail="That file is no longer in the local index.")
-        return {"path": str(indexed[0]), "extension": indexed[1]}
+        return {key: str(value) for key, value in indexed.items()}
     except (OSError, ValueError, RuntimeError) as error:
         raise HTTPException(status_code=404, detail="The indexed file could not be opened.") from error
 

@@ -106,6 +106,15 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 - Added saved-project scoping, editable local answer notes and cancellation for streamed Ask Your Files answers.
 - Expanded the Windows manual guide with concrete Tika, directory move, cleanup and answer-scope checks.
 
+## Productivity and product-polish continuation
+
+- Rediscovery uses currently indexed files, local saved-project memberships and only retained observed activity from the last 30 days; it suppresses stale source paths, avoids repeating On This Day memories in weekly picks, diversifies weekly picks by folder and explains each card's evidence. Privacy Center now exposes the local pause control.
+- Declutter now shows storage by category, filters/sorts candidate files, supports multi-selection while still requiring one native confirmation per file, verifies SHA-256 against the indexed identity before and after confirmation, and records the deletion activity event in the same transaction as index removal after Recycle Bin success.
+- Ask Your Files now distinguishes Ollama installation from service availability, supports selecting already-installed models, persists that choice locally, requires a native consent step before downloading its starter model, and supports deleting named sessions.
+- Dashboard status cards display current indexed bytes/files, saved/recent searches, indexing status and optional local-answer status from actual local state.
+- Added deterministic rediscovery, cleanup-identity/activity, parser timeout/cancellation/temp-cleanup and Ollama status/selection tests. Real Ollama is unavailable in this environment.
+- Investigated Windows AppContainer as a per-process network/filesystem boundary for Tika. It is not implemented; current Tika retains same-user network/filesystem access. See `docs/TIKA_SECURITY_REVIEW.md` for risk and design.
+
 ## Earlier changes completed
 
 - Added native folder drag-and-drop; it starts the regular local scan flow.

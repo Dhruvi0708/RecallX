@@ -23,6 +23,8 @@ The exact Apache release, SHA-512, license, size, Java requirement, and security
 - Uninstall is refused while a legacy Office extraction is active.
 - A damaged, locked, encrypted, malformed, unsupported, or resource-limited file keeps its original bytes. RecallX reports extraction as unavailable and retains filename/metadata search.
 
+See [`TIKA_SECURITY_REVIEW.md`](TIKA_SECURITY_REVIEW.md) for the current process threat model and AppContainer investigation. The same-user Java process is not OS-isolated from network or filesystem access; run Tika only on trusted files until a native restricted-process launcher is implemented and verified.
+
 ## Verification evidence
 
 Automated tests cover the published checksum flow with mocked HTTP, checksum mismatch cleanup, unsafe ZIP names, plugin exclusion, Java-independent status paths, bounded subprocess arguments/output, sensitive declutter exclusions, and saved-project scope logic. These mocks do **not** simulate Apache's real parser.

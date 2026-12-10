@@ -147,6 +147,65 @@ def test_legacy_extraction_uses_bounded_local_cli_and_capped_output(tmp_path, mo
     assert "output exceeded" in error
 
 
+def test_legacy_extraction_rejects_oversized_input_without_touching_original(tmp_path, monkeypatch):
+    source = tmp_path / "oversized.doc"
+    with source.open("wb") as output:
+        output.truncate(legacy_office.MAX_LEGACY_FILE_BYTES + 1)
+    before = source.stat().st_size
+    text, error = legacy_office.extract_legacy_office(source)
+    assert not text
+    assert "limited to" in error
+    assert source.exists() and source.stat().st_size == before
+
+
+@pytest.mark.parametrize("mode", ["timeout", "cancel", "corrupt"])
+def test_legacy_extraction_terminates_process_and_preserves_original(tmp_path, monkeypatch, mode):
+    source = tmp_path / "sample.ppt"
+    original = b"untrusted fixture content stays unchanged"
+    source.write_bytes(original)
+    java = tmp_path / "java.exe"
+    parser = tmp_path / "tika"
+    parser.mkdir()
+    (parser / "tika-app-4.3.0.jar").write_bytes(b"jar")
+    real_temp_directory = legacy_office.tempfile.TemporaryDirectory
+    temporary_paths = []
+    def tracked_temp_directory(*args, **kwargs):
+        temporary = real_temp_directory(*args, **kwargs)
+        temporary_paths.append(Path(temporary.name))
+        return temporary
+    monkeypatch.setattr(legacy_office.tempfile, "TemporaryDirectory", tracked_temp_directory)
+    monkeypatch.setattr(legacy_office, "component_root", lambda: parser)
+    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": str(java)}, "installed": True})
+    monkeypatch.setattr(legacy_office, "_WindowsJob", lambda _process: None)
+    terminated = {"value": False}
+
+    class Process:
+        returncode = 1 if mode == "corrupt" else None
+        def __init__(self, _args, **_kwargs): pass
+        def poll(self): return 0 if terminated["value"] or mode == "corrupt" else None
+        def terminate(self): terminated["value"] = True
+        def wait(self, **_kwargs): terminated["value"] = True; return 0
+        def kill(self): terminated["value"] = True
+
+    monkeypatch.setattr(legacy_office.subprocess, "Popen", Process)
+    if mode == "timeout":
+        ticks = iter([0.0, 36.0])
+        monkeypatch.setattr(legacy_office.time, "monotonic", lambda: next(ticks))
+        monkeypatch.setattr(legacy_office.time, "sleep", lambda _duration: None)
+        _text, error = legacy_office.extract_legacy_office(source)
+        assert "time limit" in error
+    elif mode == "cancel":
+        cancel = threading.Event(); cancel.set()
+        _text, error = legacy_office.extract_legacy_office(source, cancel)
+        assert "cancelled" in error
+    else:
+        _text, error = legacy_office.extract_legacy_office(source)
+        assert "encrypted, malformed, or unsupported" in error
+    assert mode == "corrupt" or terminated["value"]
+    assert source.read_bytes() == original
+    assert temporary_paths and not temporary_paths[-1].exists()
+
+
 def test_declutter_excludes_sensitive_files_from_cleanup_actions(monkeypatch):
     recent = "2026-12-10T00:00:00+00:00"
     safe = {"file_id": 1, "name": "archive.zip", "relative_path": "Downloads/archive.zip", "size_bytes": 120_000_000,

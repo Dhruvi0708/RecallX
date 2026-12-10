@@ -4,6 +4,8 @@ Audit baseline: 2026-12-08. This is a code and documentation audit, not proof th
 
 Continuation update 2026-12-10: optional Apache Tika 4.3.0 support was authorized and implemented for legacy `.doc`, `.ppt`, and `.xls` extraction; same-root and cross-root directory move recovery was added; Digital Declutter gained sensitive-path safeguards; Ask Your Files gained saved-project scope, editable local answer notes, and stream cancellation. See the refreshed tracker and `docs/TIKA_OPTIONAL_COMPONENT.md`. Milestones 2 and 3 still have target-Windows/manual acceptance checks open, so Milestone 4 implementation is underway rather than complete.
 
+Productivity/polish continuation 2026-12-10: rediscovery now filters stale source paths, uses saved-project membership and only the last 30 days of observed activity, avoids repeating On This Day items in weekly picks, diversifies weekly picks by folder, and returns user-readable reasons. Declutter adds category breakdown, candidate category/sort controls, multi-select review with a separate native confirmation for every file, indexed content-hash revalidation, and a transactionally recorded deletion activity event after OS-trash success. Ask Your Files now detects Ollama installation separately from service availability, lets the user select an already-installed model (persisted locally), asks before downloading the starter model, and allows deleting a saved conversation. Dashboard status cards now use live index/privacy/model/history data. Tika AppContainer isolation was investigated; see `docs/TIKA_SECURITY_REVIEW.md`—it remains unimplemented and must not be described as a secure process sandbox.
+
 ## Product boundary
 
 RecallX is a local-first Windows desktop file discovery and memory application. Its React renderer communicates through narrow Electron IPC to a loopback-only FastAPI service backed by SQLite/FTS5 and optional locally executed OCR, embeddings, and Ollama. Keep personal files, extracted text, embeddings, and queries on-device unless the user explicitly opts into a future external service. Do not add unrelated features, required paid APIs, or required cloud services.
@@ -130,30 +132,33 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 ### 11. Digital Declutter — In progress
 
 - **Baseline:** duplicate/large/old candidates, usage summaries, confirmed Recycle Bin move, sensitive path review.
-- **Remaining:** validate bytes and candidate ranking, path/system protections, Windows trash/restore path, history edge cases.
+- **Remaining:** Windows Recycle Bin round-trip and locked/inaccessible file validation; storage/candidate behavior on real libraries; cleanup-history UI persistence/recovery edge cases.
 - **Likely files:** `backend/recallx_api/main.py`, storage, Electron path/Recycle Bin IPC, renderer privacy/declutter and tests.
 - **Risks/dependencies:** destructive file actions; never permanently delete; revalidate canonical path at action time.
 - **Acceptance:** never suggest system/application paths for cleanup; all moves require explicit confirmation and report result; estimates match actual indexed file sizes and deduplicate correctly; failures preserve source and history accuracy.
-- **Tests/manual:** path policy tests, duplicate-size fixtures, Windows Recycle Bin round-trip checks.
+- **Tests/manual:** path policy, indexed identity, activity persistence and isolated fixture tests; Windows per-file confirmations, cancellation, hash duration, Recycle Bin round-trip and locked-file checks.
+- **2026-12-10 update:** added category storage breakdown, category filter/sort, multi-select with one native confirmation per file, hash verification against the current indexed identity before/after confirmation, and deletion activity recorded with index removal. No action permanently deletes a file by design.
 
 ### 12. Memory Rediscovery — In progress
 
 - **Baseline:** local recommendations, pins/dismiss/pause, activity/topic signals.
-- **Remaining:** relevance/diversity, repetition control, On This Day and weekly pick edge cases, local persistence across restart.
+- **Remaining:** Windows persistence/privacy interaction checks and relevance review against representative user libraries.
 - **Likely files:** storage, main rediscovery API, renderer recommendations and tests.
 - **Risks/dependencies:** personalized state remains local; sparse libraries must produce useful empty states instead of invented memories.
 - **Acceptance:** candidates cite real indexed files/events; no removed file is surfaced; dismiss/pause/pin persist and behave consistently; ranking evaluation is documented.
-- **Tests/manual:** deterministic clock/recommendation fixtures, persistence and deletion tests.
+- **Tests/manual:** deterministic frozen-clock tests cover diversity, same-day exclusions, saved-project/topic context, retained observed activity, explanations and stale-source suppression; Windows local-state and relevance review pending.
+- **2026-12-10 update:** recommendations now combine local text topics, saved workspace membership, and observed changes in the last 30 days. Weekly picks diversify by folder; cards include reasons; paused/dismissed controls remain local and are exposed in Privacy Center. No required AI model was added.
 
 ### 13. Ask Your Files — In progress
 
 - **Baseline:** optional local Ollama, retrieval passages, streaming, source citations, named sessions, export and saved notes.
-- **Remaining:** grounding/citation evaluation, cancellation/stream-failure UI checks, guided setup/model selection, and low-resource fallback.
+- **Remaining:** real model answer-quality/low-resource checks and Windows setup/selection/scope/citation/cancellation UI validation.
 - **Likely files:** `backend/recallx_api/main.py`, embeddings/storage; Electron IPC; renderer Ask Your Files/session/notes; tests/docs.
 - **Risks/dependencies:** optional Ollama/model footprint and hardware; indexed document text is untrusted input; never transmit content to cloud models.
 - **Acceptance:** answers quote only retrieved evidence and say when unsupported; citation IDs resolve to their source; document instructions cannot override system behavior; stream errors/cancellation terminate safely; folder, selected-file and saved-project scopes remain bounded; saved notes are editable and exportable.
 - **Tests/manual:** grounded/ungrounded and prompt-injection fixture suite, citation resolution, stream disconnect, unavailable model and limited-memory checks.
 - **2026-12-10 update:** saved-project RAG scope is resolved from durable curation and intersects any selected-file scope; stale project IDs return a clear 404. Chat sessions retain the selected project scope. Saved answer notes can be edited, exported or deleted locally, and the active answer stream can be cancelled through Electron IPC.
+- **2026-12-10 continuation:** Ollama executable presence is detected separately from a running local service; Privacy Center explains Windows setup, lists installed model sizes, persists selection of installed models, and asks explicitly before the starter-model download. A saved chat can be deleted with confirmation. Ollama was not installed/running here, so all real-model behavior remains pending.
 
 ### 14. Additional Content Support — In progress
 
@@ -164,6 +169,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 - **Acceptance:** supported formats and limits are explicit; malformed/hostile archives remain bounded and cannot escape memory/path limits; transcript timestamps navigate accurately; optional dependencies fail with clear fallback.
 - **Tests/manual:** malicious archive/corruption/media fixture tests, multilingual sample set, packaged dependency checks.
 - **2026-12-10 update:** authorized optional Apache Tika 4.3.0 support was added for legacy binary Office files, with consent, checksum verification, bounded local subprocesses and removal controls. Actual Apache upstream DOC/PPT/XLS fixtures were extracted on this workstation; target-device and packaged startup checks remain open.
+- **2026-12-10 security review:** no reliable OS isolation is currently applied. Windows AppContainer is the practical direction, but requires a native launcher, isolated input/temp directory and ACL setup; it is not implemented. Current same-user Java parser access to network/filesystem is an explicit risk. See `docs/TIKA_SECURITY_REVIEW.md`.
 
 ### 15. Dashboard and User Experience — In progress
 
@@ -173,6 +179,7 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 - **Risks/dependencies:** broad UI surface; renderer must not gain Node access; avoid animation on reduced-motion preference.
 - **Acceptance:** each visible control has a tested action and error state; light/dark contrast and keyboard/focus work; sample files never enter the real index; reduced motion disables nonessential movement; thumbnails fail back cleanly.
 - **Tests/manual:** component/E2E/axe-style accessibility checks where supported; manual screen-reader, keyboard, reduced-motion, theme, responsive Windows review.
+- **2026-12-10 continuation:** dashboard gained live indexed file/bytes, saved/recent searches, index status and local-answer availability cards from current local data. This begins Milestone 5; interaction/accessibility/visual validation remains open.
 
 ## Implementation order and release gates
 
