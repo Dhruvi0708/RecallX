@@ -18,7 +18,7 @@ from typing import Callable
 
 import httpx
 
-from recallx_api.storage import database_path
+from recallx_api.storage import database_path, get_legacy_office_preference
 
 TIKA_VERSION = "4.3.0"
 TIKA_ARCHIVE_URL = f"https://downloads.apache.org/tika/{TIKA_VERSION}/tika-app-{TIKA_VERSION}.zip"
@@ -83,18 +83,30 @@ def get_status() -> dict[str, object]:
     root = component_root()
     installed = (root / f"tika-app-{TIKA_VERSION}.jar").is_file() and (root / "lib").is_dir()
     java = detect_java()
+    enabled = get_legacy_office_preference()
     return {
-        "version": TIKA_VERSION, "license": TIKA_LICENSE, "installed": installed,
+        "version": TIKA_VERSION, "license": TIKA_LICENSE, "installed": installed, "enabled": enabled,
         "path": str(root), "java": java, "archive_size_bytes": TIKA_ARCHIVE_SIZE,
         "archive_sha512": TIKA_ARCHIVE_SHA512,
-        "message": "Legacy .doc, .ppt, and .xls content search is ready." if installed and java["available"] else
+        "message": "Experimental legacy Office extraction is enabled for future scans." if installed and java["available"] and enabled else
+            "Tika is installed but legacy Office extraction is disabled. Names and metadata remain searchable." if installed and not enabled else
             "Tika is installed, but a compatible Java runtime is unavailable." if installed else
-            "Install Tika only after confirming the optional download; file names and metadata remain searchable without it.",
+            "Tika is not installed. Legacy Office parsing is off by default; names and metadata remain searchable.",
     }
 
 
 def is_ready() -> bool:
-    return bool(get_status()["installed"] and get_status()["java"]["available"])
+    status = get_status()
+    return bool(status["installed"] and status["java"]["available"] and status["enabled"])
+
+
+def set_enabled(enabled: bool) -> bool:
+    """Change parser consent without racing an active Tika process."""
+    with _COMPONENT_LOCK:
+        if not enabled and _ACTIVE_EXTRACTIONS:
+            return False
+        from recallx_api.storage import set_legacy_office_preference
+        return set_legacy_office_preference(enabled)
 
 
 def remove_tika() -> bool:
@@ -292,10 +304,14 @@ def extract_legacy_office(path: Path, cancel: threading.Event | None = None) -> 
         return "", str(status["java"]["message"])
     if not status["installed"]:
         return "", "Optional Apache Tika is not installed. Confirm its download in Privacy Center; name and metadata remain searchable."
+    if not status.get("enabled", False):
+        return "", "Experimental legacy Office extraction is disabled. Enable it in Privacy Center to parse trusted files; name and metadata remain searchable."
     global _ACTIVE_EXTRACTIONS
     with _COMPONENT_LOCK:
         if _COMPONENT_REMOVING:
             return "", "Optional Apache Tika is being removed; file name and metadata remain searchable."
+        if not get_legacy_office_preference():
+            return "", "Experimental legacy Office extraction is disabled. Enable it in Privacy Center to parse trusted files; name and metadata remain searchable."
         _ACTIVE_EXTRACTIONS += 1
     java = str(status["java"]["path"])
     jar = component_root() / f"tika-app-{TIKA_VERSION}.jar"

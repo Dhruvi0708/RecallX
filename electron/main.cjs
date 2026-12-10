@@ -305,12 +305,30 @@ ipcMain.handle('recallx:tika-install', async event => {
   if (!component?.java?.available) throw new Error(component?.java?.message || 'A Java 17 or newer runtime is required. RecallX does not install Java.')
   const answer = await dialog.showMessageBox(mainWindow, {
     type: 'question', buttons: ['Download Apache Tika', 'Cancel'], defaultId: 1, cancelId: 1,
-    title: 'Enable legacy Office content search?',
+    title: 'Install optional legacy Office parser?',
     message: `Download the optional Apache Tika ${component.version} package (${(component.archive_size_bytes / (1024 * 1024)).toFixed(1)} MiB)?`,
-    detail: `This Apache-2.0 component is stored in RecallX app data. RecallX verifies its pinned SHA-512 before installation. Java 17+ is required and is not bundled. Only .doc, .ppt and .xls are sent to a local, time- and memory-limited process.`,
+    detail: `This Apache-2.0 component is stored in RecallX app data. RecallX verifies its pinned SHA-512 before installation. Java 17+ is required and is not bundled. Installing does not enable extraction. When explicitly enabled later, parsing runs with your Windows account's filesystem and network access; use only with trusted files.`,
   })
   if (answer.response !== 0) return null
   return callLocalApi('/api/privacy/legacy-office/install', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: true }) })
+})
+
+ipcMain.handle('recallx:tika-enable', async (event, enabled) => {
+  assertTrustedSender(event)
+  if (typeof enabled !== 'boolean') throw new Error('Invalid legacy Office parser setting.')
+  if (enabled) {
+    const answer = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', buttons: ['Enable for trusted files', 'Cancel'], defaultId: 1, cancelId: 1,
+      title: 'Enable experimental legacy Office extraction?',
+      message: 'Apache Tika is not isolated from your Windows account.',
+      detail: 'Java receives the selected .doc, .ppt or .xls file and runs with your account’s filesystem and network permissions. RecallX applies time and memory limits but cannot sandbox this process. Enable only if you accept this risk and will index trusted legacy Office files. Disabling later removes their extracted text from RecallX search but keeps names, metadata and original files.',
+    })
+    if (answer.response !== 0) return null
+  }
+  return callLocalApi('/api/privacy/legacy-office', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled, confirmed: enabled }),
+  })
 })
 
 ipcMain.handle('recallx:tika-job', async (event, jobId) => {

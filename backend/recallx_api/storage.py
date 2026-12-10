@@ -418,6 +418,9 @@ def _migrate(connection: sqlite3.Connection, path_key: str) -> None:
                 ALTER TABLE indexing_queue ADD COLUMN destination_relative_path TEXT;
                 INSERT INTO schema_migrations(version, applied_at) VALUES (26, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
             """)
+        if current < 27:
+            connection.execute("INSERT OR IGNORE INTO user_settings(key,value) VALUES ('legacy_office_enabled','false')")
+            connection.execute("INSERT INTO schema_migrations(version, applied_at) VALUES (27, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))")
         connection.execute(
             "UPDATE scan_runs SET status='interrupted', completed_at=? WHERE status IN ('queued', 'scanning')",
             (_utc_now(),),
@@ -1379,6 +1382,28 @@ def set_runtime_preferences(offline_mode: bool, processing_mode: str) -> dict[st
     return {"offline_mode": offline_mode, "processing_mode": processing_mode}
 
 
+def get_legacy_office_preference() -> bool:
+    with _connect() as connection:
+        row = connection.execute("SELECT value FROM user_settings WHERE key='legacy_office_enabled'").fetchone()
+    return bool(row and row["value"] == "true")
+
+
+def set_legacy_office_preference(enabled: bool) -> bool:
+    with _connect() as connection:
+        connection.execute(
+            "INSERT INTO user_settings(key,value) VALUES ('legacy_office_enabled',?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            ("true" if enabled else "false",),
+        )
+        if not enabled:
+            connection.execute("UPDATE files SET text_content='' WHERE extension IN ('DOC','PPT','XLS')")
+            connection.execute("UPDATE scan_staging SET text_content='' WHERE extension IN ('DOC','PPT','XLS')")
+            connection.execute("DELETE FROM semantic_chunks WHERE file_id IN (SELECT id FROM files WHERE extension IN ('DOC','PPT','XLS'))")
+            connection.execute("DELETE FROM extraction_cache WHERE extension IN ('.doc','.ppt','.xls','doc','ppt','xls')")
+    invalidate_search_cache()
+    return enabled
+
+
 def get_cached_extraction(content_hash: str, extension: str) -> tuple[str, list[dict[str, object]], list[str]] | None:
     with _connect() as connection:
         row = connection.execute(
@@ -1391,6 +1416,8 @@ def get_cached_extraction(content_hash: str, extension: str) -> tuple[str, list[
 
 
 def save_cached_extraction(content_hash: str, extension: str, details: tuple[str, list[dict[str, object]], list[str]]) -> None:
+    if extension.casefold() in {".doc", ".ppt", ".xls", "doc", "ppt", "xls"} and not get_legacy_office_preference():
+        return
     text, ocr_lines, page_texts = details
     with _connect() as connection:
         connection.execute(

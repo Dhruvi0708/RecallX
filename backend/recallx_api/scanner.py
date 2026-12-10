@@ -117,7 +117,6 @@ def scan_folder(
     batch: list[dict[str, object]] = []
     preserve_paths: list[dict[str, object]] = []
     last_progress = 0
-    legacy_tika_ready: bool | None = None
 
     while folders and not cancelled.is_set():
         current = folders.pop()
@@ -189,10 +188,8 @@ def scan_folder(
                             batch = []
                         continue
                     try:
-                        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_tika_ready is None:
-                            legacy_tika_ready = legacy_office.is_ready()
                         cacheable = (extension in {".pdf", ".png", ".jpg", ".jpeg", ".webp"} or
-                                     extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_tika_ready) and metadata["content_hash"]
+                                     extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_office.is_ready()) and metadata["content_hash"]
                         cached = get_cached_extraction(str(metadata["content_hash"]), extension) if cacheable else None
                         if cached is not None:
                             text_content, ocr_lines, page_texts = cached
@@ -203,8 +200,12 @@ def scan_folder(
                                 text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path), cancel=cancelled)
                             else:
                                 text_content, ocr_lines, page_texts = extract_content_details(Path(entry.path))
+                            if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and not legacy_office.is_ready():
+                                text_content, ocr_lines, page_texts = "", [], []
                             if cacheable and (extension not in legacy_office.LEGACY_OFFICE_EXTENSIONS or bool(text_content)):
                                 save_cached_extraction(str(metadata["content_hash"]), extension, (text_content, ocr_lines, page_texts))
+                        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and not legacy_office.is_ready():
+                            text_content, ocr_lines, page_texts = "", [], []
                         if changed_during_read():
                             errors_count += 1
                             preserve_paths.append({"path": metadata["relative_path"], "directory": False})
@@ -292,10 +293,14 @@ def index_file(root: Path, path: Path) -> dict[str, object] | None:
             text_content, ocr_lines, page_texts = extract_content_details(resolved_path, cancel=None)
         else:
             text_content, ocr_lines, page_texts = extract_content_details(resolved_path)
-        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and text_content and content_hash:
+        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and not legacy_office.is_ready():
+            text_content, ocr_lines, page_texts = "", [], []
+        if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and legacy_office.is_ready() and text_content and content_hash:
             save_cached_extraction(content_hash, extension, (text_content, ocr_lines, page_texts))
     else:
         text_content, ocr_lines, page_texts = cached
+    if extension in legacy_office.LEGACY_OFFICE_EXTENSIONS and not legacy_office.is_ready():
+        text_content, ocr_lines, page_texts = "", [], []
     after = resolved_path.stat()
     if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
         raise OSError("File changed while it was being indexed; the watcher will retry.")

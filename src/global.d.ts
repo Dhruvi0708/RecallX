@@ -228,7 +228,7 @@ interface RecallXAnnotation { file_id: number; pinned: boolean; tags: string[]; 
 interface RecallXPrivacyReport { database_path: string; database_bytes: number; file_count: number; indexed_file_bytes: number; text_characters: number; activity_events: number; saved_searches: number; activity_tracking: boolean; activity_retention_days: number; offline_mode: boolean; processing_mode: 'balanced' | 'quiet'; category_breakdown: Array<{ category: string; file_count: number; size_bytes: number }>; folders: Array<{ folder_id: string; name: string; path: string; last_scanned_at: string | null; file_count: number; size_bytes: number; text_characters: number }>; files: Array<{ file_id: number; folder_name: string; name: string; relative_path: string; extension: string; category: string; size_bytes: number; modified_at: string; text_characters: number }>; offset: number; limit: number }
 interface RecallXPlugin { schema_version: 1; id: string; name: string; version: string; description: string; permissions: ['search:read']; enabled: boolean; installed_at?: string; actions: Array<{ id: string; label: string; query: string; filters: { category?: string; extension?: string } }> }
 interface RecallXOllamaModel { name: string; size: number; modified_at: string }
-interface RecallXTikaStatus { version: string; license: string; installed: boolean; path: string; java: { available: boolean; version: string | null; path: string | null; message: string }; archive_size_bytes: number; archive_sha512: string; message: string }
+interface RecallXTikaStatus { version: string; license: string; installed: boolean; enabled: boolean; path: string; java: { available: boolean; version: string | null; path: string | null; message: string }; archive_size_bytes: number; archive_sha512: string; message: string }
 interface RecallXTikaInstallJob { job_id: string; status: 'queued' | 'downloading' | 'cancelling' | 'complete' | 'cancelled' | 'failed'; downloaded_bytes: number; total_bytes: number; phase: string; error?: string | null }
 interface RecallXOllamaPull { job_id: string; model_name: string; status: 'queued' | 'downloading' | 'complete' | 'failed'; phase: string; progress: number; total: number; completed: number; error?: string }
 interface RecallXModelJob { job_id: string; status: 'queued' | 'downloading' | 'indexing' | 'cancelling' | 'complete' | 'cancelled' | 'failed'; phase: string; indexed_files: number; total_files: number; failed_files: number; downloaded_bytes: number; total_bytes: number; error?: string | null }
@@ -269,6 +269,7 @@ interface RecallXDesktopBridge {
   getPrivacyModels: () => Promise<RecallXPrivacyModels>
   selectOllamaAnswerModel: (modelName: string) => Promise<{ model_name: string }>
   installTika: () => Promise<{ job_id: string } | null>
+  setTikaEnabled: (enabled: boolean) => Promise<{ enabled: boolean } | null>
   getTikaJob: (jobId: string) => Promise<RecallXTikaInstallJob>
   cancelTikaInstall: (jobId: string) => Promise<RecallXTikaInstallJob>
   removeTika: () => Promise<boolean>

@@ -1,4 +1,4 @@
-# Optional legacy Office parser
+# Experimental legacy Office parser
 
 Updated 2026-12-10. RecallX can optionally extract text from binary `.doc`, `.ppt`, and `.xls` files with Apache Tika. Keyword and filename indexing continues when Tika or Java is unavailable.
 
@@ -13,17 +13,17 @@ Updated 2026-12-10. RecallX can optionally extract text from binary `.doc`, `.pp
 
 The exact Apache release, SHA-512, license, size, Java requirement, and security notice were checked before implementation. Apache publishes signatures as well; this build verifies the official SHA-512 but does not validate the PGP signature. Apache notes that its reported security issues list may be incomplete, so future releases still require review. Sources: [Apache Tika downloads](https://tika.apache.org/download.html), [Tika 4.3.0 documentation](https://tika.apache.org/4.3.0/index.html), [Tika security notices](https://tika.apache.org/security.html), and [Tika security model](https://tika.apache.org/security-model.html).
 
-## Consent and runtime safeguards
+## Separate install and extraction consent
 
-- The parser is not installed at startup or during indexing. The user starts the optional installation from Privacy Center and accepts a native Electron download confirmation.
+- Tika is not installed at startup or during indexing. The user starts the optional installation from Privacy Center and accepts a native Electron download confirmation. **Installation does not enable extraction.** Parsing is disabled by default in the database and requires a separate native security confirmation for trusted files.
 - The archive is streamed from Apache over HTTPS, pinned to the release URL, exact byte count, and SHA-512. It is extracted into a temporary directory with path/link, size, entry-count, and compression-ratio checks, then atomically installed.
 - Only the local input file path is passed to the standalone CLI. RecallX does not start a Tika server or provide URLs, plugins, or a remote parsing endpoint. No macros are launched by RecallX. Network access is not disabled for the Java process at the operating-system firewall layer; Tika receives only the local document path and does not expose a network service.
 - Input files are limited to 32 MiB. Extraction has a 35-second wall-clock cap, a 2 MiB stdout cap, Java heap/metaspace/direct-memory caps, and a Windows Job Object aggregate memory and CPU-time limit. Non-Windows test runs use OS resource limits where supported.
 - Temporary extraction output is deleted automatically. A successfully extracted text body is cached by source SHA-256 and extension. Failed, empty, encrypted, corrupt, or oversized inputs are not cached; filenames and metadata remain indexed.
 - Uninstall is refused while a legacy Office extraction is active.
-- A damaged, locked, encrypted, malformed, unsupported, or resource-limited file keeps its original bytes. RecallX reports extraction as unavailable and retains filename/metadata search.
+- A damaged, locked, encrypted, malformed, unsupported, or resource-limited file keeps its original bytes. RecallX reports extraction as unavailable and retains filename/metadata search. Disabling the parser clears legacy Office extracted text from indexed search, semantic passages, and extraction cache while preserving names, metadata, and originals.
 
-See [`TIKA_SECURITY_REVIEW.md`](TIKA_SECURITY_REVIEW.md) for the current process threat model and AppContainer investigation. The same-user Java process is not OS-isolated from network or filesystem access; run Tika only on trusted files until a native restricted-process launcher is implemented and verified.
+See [`TIKA_SECURITY_REVIEW.md`](TIKA_SECURITY_REVIEW.md) for the current process threat model and AppContainer investigation. The same-user Java process is not OS-isolated from network or filesystem access. The separate opt-in reduces default exposure but does not make Tika safe for untrusted files.
 
 ## Verification evidence
 

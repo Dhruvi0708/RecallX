@@ -936,6 +936,23 @@ def start_legacy_office_install(request: LocalModelActionRequest) -> dict[str, s
     return {"job_id": job_id}
 
 
+@app.put("/api/privacy/legacy-office", tags=["privacy"])
+def update_legacy_office_preference(request: LocalModelActionRequest) -> dict[str, bool]:
+    if request.enabled is None:
+        raise HTTPException(status_code=422, detail="Choose whether experimental legacy Office extraction is enabled.")
+    if request.enabled and not request.confirmed:
+        raise HTTPException(status_code=428, detail="Confirm the security warning before enabling legacy Office extraction.")
+    status = legacy_office.get_status()
+    if request.enabled and not status["installed"]:
+        raise HTTPException(status_code=409, detail="Install Apache Tika first. File names and metadata remain searchable without it.")
+    if request.enabled and not status["java"]["available"]:
+        raise HTTPException(status_code=503, detail=str(status["java"]["message"]))
+    enabled = legacy_office.set_enabled(request.enabled)
+    if not enabled and not request.enabled:
+        raise HTTPException(status_code=409, detail="Wait for the current legacy Office extraction to finish before disabling the parser.")
+    return {"enabled": enabled}
+
+
 @app.get("/api/privacy/legacy-office/install/{job_id}", tags=["privacy"])
 def get_legacy_office_install(job_id: str) -> dict[str, object]:
     with _tika_jobs_lock:

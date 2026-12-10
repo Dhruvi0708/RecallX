@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('recallx', {
   getPrivacyModels: () => ipcRenderer.invoke('recallx:privacy-models'),
   selectOllamaAnswerModel: modelName => ipcRenderer.invoke('recallx:privacy-ollama-select-model', modelName),
   installTika: () => ipcRenderer.invoke('recallx:tika-install'),
+  setTikaEnabled: enabled => ipcRenderer.invoke('recallx:tika-enable', enabled),
   getTikaJob: jobId => ipcRenderer.invoke('recallx:tika-job', jobId),
   cancelTikaInstall: jobId => ipcRenderer.invoke('recallx:tika-cancel', jobId),
   removeTika: () => ipcRenderer.invoke('recallx:tika-remove'),

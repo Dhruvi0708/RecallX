@@ -24,6 +24,20 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 
 ## Verification ledger
 
+### Release blocker retest — 2026-12-10
+
+| Check | Result | Evidence / scope |
+|---|---|---|
+| Backend tests with patched pytest 9.2.0 | Passed: 119 passed, 1 skipped | Full suite from `backend/`; one Windows symlink fixture skipped because this account lacks symlink privilege (WinError 1314). |
+| Python dependency audit | Passed | `pip-audit -r backend/requirements.txt` and `pip-audit -r backend/requirements-transcription.txt`: no known vulnerabilities. `pytest` constraint updated to `>=9.0.3,<10.0`. |
+| npm production dependency audit | Passed | `npm audit --omit=dev --audit-level=low`: 0 vulnerabilities. |
+| Full npm dependency audit | Open | 11 moderate and 1 high, all development/build transitive packages. Compatible npm updates applied, including Electron Builder 26.18.1; remaining advisory fixes require an Electron Builder major downgrade or a `tar` major override and were not forced. |
+| Electron runtime and packaged launch | Passed outside managed sandbox | Electron 45.7.0 version probe, minimal Electron app, and RecallX packaged API/UI smoke pass. Prior `0x80000003` failure reproduced only inside sandbox. |
+| Windows NSIS installer lifecycle | Passed on this host | Install, first launch, API/UI smoke, same-version repair/relaunch, uninstall and separate data-marker retention. Old-version upgrade and target-laptop clean-profile checks remain manual. |
+| Java/Tika and local models | Open | Java 23.0.1 found, which is out of support; no Ollama process was running. No real Ollama, CLIP, or Whisper inference was tested. Tika remains separately opted in and unsandboxed. |
+
+Final packaged output rebuilt after the source/dependency changes: `release/RecallX-0.1.0-Windows-x64.exe`, SHA-256 `3854b7d2ed579bf288c084c945c446209e168c6fd0a42ce307ad449dd1af75fc`. The packaged startup smoke and installer lifecycle both passed on this host; use `docs/WINDOWS_MANUAL_TEST_GUIDE.md` for remaining target-laptop acceptance.
+
 | Check | Result | Evidence / scope |
 |---|---|---|
 | `npm run test:all` | Passed: backend 116 passed, 1 skipped; Electron/renderer 11 passed on 2026-12-10 | Backend runner uses a Windows shell wrapper after direct Node-child Python invocation hit a native `_sqlite3` DLL failure. Symlink fixture skipped because Windows denied symlink privilege (WinError 1314). |

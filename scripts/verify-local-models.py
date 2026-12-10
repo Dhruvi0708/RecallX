@@ -14,6 +14,8 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -126,6 +128,33 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             first_start = float(result["segments"][0]["start"]) if result["segments"] else None
             output["models"]["faster_whisper"] = {"model": transcription.MODEL_NAME, "revision": transcription.MODEL_REVISION, "verified": True, "audio_path": str(audio_path), "audio_duration_seconds": result["duration_seconds"], "inference_seconds": elapsed, "real_time_factor": elapsed / max(0.001, float(result["duration_seconds"])), "language": result["language"], "segment_count": len(result["segments"]), "first_segment_start_seconds": first_start, "expected_first_segment_start_seconds": args.expected_first_start, "first_segment_start_error_seconds": abs(first_start - args.expected_first_start) if first_start is not None and args.expected_first_start is not None else None, "word_error_rate": word_error_rate(expected, str(result["text"])) if expected else None, "storage_bytes": transcription.model_cache_bytes(), "process_peak_rss_bytes": memory.peak}
 
+    if args.ollama_model:
+        base = "http://127.0.0.1:11434"
+        try:
+            with urllib.request.urlopen(f"{base}/api/tags", timeout=3) as response:
+                installed = {item["name"] for item in json.load(response).get("models", [])}
+        except (OSError, urllib.error.URLError) as error:
+            raise RuntimeError("Ollama is not reachable on loopback. Start the local Ollama app; this script will not install or download it.") from error
+        if args.ollama_model not in installed:
+            raise RuntimeError(f"The requested Ollama model is not already installed: {args.ollama_model}")
+        request = urllib.request.Request(
+            f"{base}/api/generate",
+            data=json.dumps({"model": args.ollama_model, "prompt": "Reply exactly: RecallX local inference verified.", "stream": False, "options": {"temperature": 0, "num_predict": 20}}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        started = time.perf_counter()
+        with urllib.request.urlopen(request, timeout=180) as response:
+            result = json.load(response)
+        output["models"]["ollama"] = {
+            "model": args.ollama_model, "verified": True,
+            "inference_seconds": time.perf_counter() - started,
+            "total_duration_ns": result.get("total_duration"),
+            "prompt_tokens": result.get("prompt_eval_count"),
+            "response_tokens": result.get("eval_count"),
+            "test_response": str(result.get("response", "")).strip()[:200],
+            "scope": "direct loopback Ollama smoke only; Ask Your Files retrieval scope and citation tests remain manual",
+        }
+
     return output
 
 
@@ -136,13 +165,14 @@ def main() -> int:
     parser.add_argument("--audio", help="Short local audio fixture path.")
     parser.add_argument("--reference", help="UTF-8 reference transcript for WER calculation.")
     parser.add_argument("--expected-first-start", type=float, help="Reference first speech timestamp in seconds.")
+    parser.add_argument("--ollama-model", help="Run one real inference against an already-installed loopback model; never downloads a model.")
     args = parser.parse_args()
     if args.pair and not args.image:
         parser.error("--pair requires one or more --image fixtures")
     if args.reference and not args.audio:
         parser.error("--reference requires --audio")
-    if not (args.image or args.audio):
-        parser.error("Provide --image and/or --audio; this script never downloads models.")
+    if not (args.image or args.audio or args.ollama_model):
+        parser.error("Provide --image, --audio, and/or --ollama-model; this script never downloads models.")
     try:
         print(json.dumps(run(args), indent=2, ensure_ascii=False))
         return 0

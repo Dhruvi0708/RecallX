@@ -4,6 +4,10 @@ This guide also includes pending real-model checks for Milestone 2 and project/t
 
 Run these checks on the Windows laptop that will run RecallX. Automated backend and renderer tests do not verify native shortcut ownership, Explorer actions, removable/network filesystem notifications, or the packaged installer. Use a temporary test library with synthetic files only.
 
+### Release smoke status
+
+On the development Windows 11 host, the current x64 NSIS installer passed install, first launch, API/UI smoke, same-version repair/relaunch, and uninstall while retaining separate user data. The earlier Electron `0x80000003` exit occurred only in the managed Codex sandbox; it passed outside that sandbox. Repeat sections 1, 2–4, 7–9, 11–14, the accessibility section, and the uninstall/upgrade section on the target laptop. The same-version repair check is not a substitute for upgrading from an older release. Use the patched `release/RecallX-0.1.0-Windows-x64.exe` only after rebuilding and checking `release/SHA256SUMS.txt`.
+
 ## 1. Install and launch
 
 1. From the project root, run `npm run package:win` on a Windows x64 machine.
@@ -107,6 +111,14 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 - Search and cache freshness: Pass / Fail (queries):
 - Quick Recall and native actions: Pass / Fail (notes):
 - Large library / USB / network share: Pass / Fail / Not available (sizes, time, RSS):
+- Document previews (PDF / Office / image / media): Pass / Fail / N/A (notes):
+- Quick Recall shortcut, keyboard navigation, open/reveal/copy: Pass / Fail (notes):
+- Directory move recovery and saved-project persistence after restart: Pass / Fail (notes):
+- Recycle Bin test with disposable duplicates and restore: Pass / Fail (notes):
+- Privacy Center, Tika disabled-by-default and opt-in/reset behavior: Pass / Fail (notes):
+- CLIP / faster-whisper / Ollama real-model checks: Pass / Fail / Not installed (model + result):
+- Accessibility (keyboard, Narrator, focus, scaling, reduced motion, contrast): Pass / Fail (notes):
+- Installer first launch / backend health / restart / upgrade / uninstall: Pass / Fail (notes):
 - Logs or screenshots (redacted):
 
 ## Milestone 2 and 3 real-device checks
@@ -137,10 +149,10 @@ These features are optional. Use synthetic sample images and a short, non-sensit
 
 The app now offers Apache Tika 4.3.0 as an optional, explicitly consented local component for `.doc`, `.ppt`, and `.xls`. Java 17+ must already be installed; RecallX does not bundle Java or download Tika automatically. Follow the installation, removal, integrity, and security steps in [`docs/TIKA_OPTIONAL_COMPONENT.md`](TIKA_OPTIONAL_COMPONENT.md). The previous evaluation is historical and superseded.
 
-1. In Privacy Center, inspect the displayed version, Apache license, SHA-512 and disk requirement. Cancel once and confirm nothing installs. Then explicitly install with Java 17+ available.
-2. Use disposable upstream or self-created legacy Office fixtures. Confirm successful indexing, search, preview text, progress, and removal. Restart after removal and confirm the files show the unsupported/extraction state rather than stale extracted content.
+1. In Privacy Center, confirm parsing starts disabled and legacy filenames/metadata remain searchable. Inspect the displayed version, Apache license, SHA-512 and disk requirement. Cancel installation once and confirm nothing installs. Then install Tika with Java 17+ available; verify installation alone leaves extraction disabled.
+2. Click **Enable for trusted files**. Cancel the native warning once and verify parsing stays off. Accept it only for disposable trusted `.doc`, `.ppt`, and `.xls` fixtures; confirm their content is searchable. Disable parsing and confirm extracted text is cleared from search while filenames, metadata, and originals remain intact. Restart and verify the disabled state persists.
 3. Try a corrupt file, a locked file and a file over the configured limit. Confirm a bounded error, no app hang, and no loss of a previous committed index record. Cancel an active extraction and confirm it stops.
-4. Failure conditions: a mismatched checksum installs files; a parser hangs beyond timeout; output grows without bound; a file disappears from search after a transient read error; removal proceeds during active extraction; or the app implies network isolation that the OS has not enforced.
+4. Failure conditions: parsing starts before separate opt-in; a mismatched checksum installs files; a parser hangs beyond timeout; output grows without bound; names/metadata disappear when parsing is disabled; disabling leaves extracted text searchable; removal proceeds during active extraction; or the app implies network isolation that the OS has not enforced.
 
 ## Directory move recovery
 
@@ -183,6 +195,40 @@ Use a clean standard-user Windows profile/VM with no Node.js or Python installed
 For upgrade behavior, install an older test build in that disposable profile, create a small index and a local preference, then install the candidate over it. Confirm user data is preserved and the API/schema migration completes. For uninstall, record whether `%LOCALAPPDATA%\RecallX` remains; confirm uninstall removes program files/shortcuts while preserving the user library unless a separate in-app reset was explicitly requested. Repeat install/start/restart/uninstall once with no prior user data.
 
 **Expected:** packaged Electron loads the renderer, starts the bundled API, logs a successful health marker, and reaches the main window; no manual Node/Python install is needed. **Failure:** executable exits before the first window, backend health times out, bundled resources are missing, upgrade loses data, or uninstall silently deletes the local index. Inspect app `main.log`, `api.log`, crash metadata and the packaging smoke log. This clean-machine workflow is a release gate; the earlier packaged launch failure remains unresolved until this passes.
+
+## Electron startup diagnosis and automated acceptance runner
+
+From a regular PowerShell session on the Windows laptop, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/diagnose-electron-startup.ps1
+```
+
+The report records OS/build/architecture, Electron and builder versions, PE architecture, file versions, SHA-256 hashes, Authenticode status, Electron `--version`, a temporary minimal Electron launch marker, packaged startup, and Windows crash-event metadata where permissions allow. It does not collect document contents, full event messages, secrets, or modify Defender/firewall settings. Review the generated `release/electron-diagnostics-*` output before sharing it.
+
+Use the acceptance runner for checks one at a time:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task tests
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task build
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task health
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task smoke
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task package
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task transcription-package
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task audit
+```
+
+The health task starts a loopback-only backend against a temporary database with a random token and removes that temporary directory after shutdown. The package tasks may download only dependencies from configured official package sources; do not use mirrors. `-Task smoke` requires an existing unpacked candidate. `-Task transcription-package` requires the optional `faster-whisper` runtime already installed in `backend/.venv`. The audit task reports package-index errors; it does not treat DNS failures as a clean audit. Manual UI work below remains a separate user interaction.
+
+For offline model evaluation after installing models through RecallX's explicit consent flow, use labeled, disposable fixtures:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task models -Image .\fixtures\beach.png -Image .\fixtures\forest.png -Pair 'a beach::beach.png' -Pair 'a forest::forest.png'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task models -Audio .\fixtures\known-speech.wav -Reference .\fixtures\known-speech.txt -ExpectedFirstStart 0.42
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows-release-check.ps1 -Task models -OllamaModel qwen2.5:3b
+```
+
+These checks never download weights. The Ollama command checks real loopback inference only; Ask Your Files retrieval scopes, citations, insufficient-evidence handling, cancellation, saved-project conversations and prompt-injection behavior must still be exercised in the app.
 
 ## Accessibility and visual checks
 

@@ -8,6 +8,7 @@ import pytest
 
 from recallx_api import legacy_office
 from recallx_api import main as api
+from recallx_api import storage
 
 
 def _zip_bytes(entries: dict[str, bytes]) -> bytes:
@@ -115,7 +116,8 @@ def test_legacy_extraction_uses_bounded_local_cli_and_capped_output(tmp_path, mo
     jar_root.mkdir()
     (jar_root / "tika-app-4.3.0.jar").write_bytes(b"jar")
     monkeypatch.setattr(legacy_office, "component_root", lambda: jar_root)
-    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": str(java)}, "installed": True})
+    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": str(java)}, "installed": True, "enabled": True})
+    monkeypatch.setattr(legacy_office, "get_legacy_office_preference", lambda: True)
     monkeypatch.setattr(legacy_office, "_WindowsJob", lambda _process: None)
     observed = {}
 
@@ -175,7 +177,8 @@ def test_legacy_extraction_terminates_process_and_preserves_original(tmp_path, m
         return temporary
     monkeypatch.setattr(legacy_office.tempfile, "TemporaryDirectory", tracked_temp_directory)
     monkeypatch.setattr(legacy_office, "component_root", lambda: parser)
-    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": str(java)}, "installed": True})
+    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": str(java)}, "installed": True, "enabled": True})
+    monkeypatch.setattr(legacy_office, "get_legacy_office_preference", lambda: True)
     monkeypatch.setattr(legacy_office, "_WindowsJob", lambda _process: None)
     terminated = {"value": False}
 
@@ -218,4 +221,52 @@ def test_declutter_excludes_sensitive_files_from_cleanup_actions(monkeypatch):
     assert result["exact_duplicates"] == []
     assert result["estimated_recoverable_bytes"] == 0
     assert [item["file_id"] for item in result["sensitive_files"]] == [2]
+
+
+def test_legacy_office_is_disabled_by_default_and_disabling_purges_extracted_text(tmp_path, monkeypatch):
+    database = tmp_path / "recallx.sqlite3"
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(database))
+    storage._READY_PATHS.discard(str(database.resolve()))
+
+    assert storage.get_legacy_office_preference() is False
+    with storage._connect() as connection:
+        connection.execute("INSERT INTO folders(id,path,name,created_at) VALUES ('folder','C:/docs','docs','now')")
+        connection.execute("INSERT INTO files(folder_id,relative_path,name,extension,category,size_bytes,modified_at,text_content,indexed_at,content_hash) VALUES ('folder','report.doc','report.doc','DOC','document',12,'now','secret extracted words','now',?)", ('a' * 64,))
+        connection.execute("INSERT INTO semantic_chunks(file_id,model_name,chunk_index,passage,dimensions,embedding) VALUES (1,'test-model',0,'secret semantic words',1,X'00')")
+        connection.execute("INSERT INTO extraction_cache(content_hash,extension,text_content,cached_at) VALUES (?,'.doc','secret cached words','now')", ('a' * 64,))
+    assert storage.set_legacy_office_preference(True) is True
+    assert storage.get_legacy_office_preference() is True
+
+    assert storage.set_legacy_office_preference(False) is False
+    with storage._connect() as connection:
+        file_row = connection.execute("SELECT name,text_content FROM files WHERE id=1").fetchone()
+        assert file_row["name"] == "report.doc"
+        assert file_row["text_content"] == ""
+        assert connection.execute("SELECT COUNT(*) FROM semantic_chunks WHERE file_id=1").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM extraction_cache WHERE extension='.doc'").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM files_fts WHERE files_fts MATCH 'secret'").fetchone()[0] == 0
+
+
+def test_legacy_office_extraction_refuses_to_run_when_preference_is_disabled(tmp_path, monkeypatch):
+    source = tmp_path / "report.doc"
+    source.write_bytes(b"fixture")
+    monkeypatch.setattr(legacy_office, "get_status", lambda: {"java": {"available": True, "path": "java"}, "installed": True, "enabled": False})
+    monkeypatch.setattr(legacy_office, "get_legacy_office_preference", lambda: False)
+    monkeypatch.setattr(legacy_office.subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("disabled Tika must not start"))
+    text, reason = legacy_office.extract_legacy_office(source)
+    assert text == ""
+    assert "disabled" in reason
+    assert source.exists()
+
+
+def test_tika_enable_route_requires_native_consent_and_installed_component(monkeypatch):
+    request = api.LocalModelActionRequest(enabled=True, confirmed=False)
+    with pytest.raises(api.HTTPException) as consent_required:
+        api.update_legacy_office_preference(request)
+    assert consent_required.value.status_code == 428
+
+    monkeypatch.setattr(legacy_office, "get_status", lambda: {"installed": False, "java": {"available": True, "message": "ready"}})
+    with pytest.raises(api.HTTPException) as not_installed:
+        api.update_legacy_office_preference(api.LocalModelActionRequest(enabled=True, confirmed=True))
+    assert not_installed.value.status_code == 409
 

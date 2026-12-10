@@ -1,10 +1,19 @@
 # RecallX release readiness
 
-Audit date: 2026-12-10. This is a repository and local-environment review, not a claim that RecallX is production ready. A local Windows x64 unpacked candidate was produced, but the NSIS installer was blocked by GitHub DNS and no public release was published. Criteria without the required target-Windows or real-model evidence remain open.
+Audit date: 2026-12-10. This is a repository and local-environment review, not a claim that RecallX is production ready. The prior installer and packaged-startup blockers have since been retested successfully outside the managed execution sandbox. No public release was published. Criteria without required target-device, accessibility, real-model, or security evidence remain open.
 
 ## Decision
 
-**NO-GO for public Windows release.** The product has substantial implementation and automated coverage, but the packaged application has not passed a clean Windows first-launch/restart test; manual UI and accessibility checks are open; the local-model capabilities have no real inference acceptance run; and optional Apache Tika runs with the user's normal Windows access. Release candidates can be built for review after the package/startup blocker is resolved, but should not be described as fully verified or secure against hostile documents.
+**NO-GO for public Windows release.** The standard x64 installer, packaged startup, API/UI smoke, same-version repair/relaunch, and uninstall/data-retention cycle now pass on this Windows host. A clean standard-user device workflow, accessibility, real local-model quality, old-version upgrade, signing, and Tika's unsandboxed same-user trust boundary remain open. The full npm audit also reports 11 moderate and 1 high vulnerability in development/build tooling; production npm dependencies and both Python requirement sets currently audit clean. Do not describe the product as fully verified or secure against hostile documents.
+
+## Release blocker retest — 2026-12-10
+
+- Electron `45.5.0` initially exited with `2147483651` (`0x80000003`) only inside the managed Codex sandbox. On the same Windows 11 host outside that sandbox, Electron version probe, minimal Electron app, and packaged RecallX smoke all passed. The application issue did not reproduce; no Defender, firewall, or other security settings were changed. `scripts/diagnose-electron-startup.ps1` now reports this distinction from its probe results.
+- Updated Electron to `45.7.0` and Electron Builder to compatible same-major patch `26.18.1`. Final installer: `release/RecallX-0.1.0-Windows-x64.exe`, 251,826,781 bytes, SHA-256 `3854b7d2ed579bf288c084c945c446209e168c6fd0a42ce307ad449dd1af75fc` (also in `release/SHA256SUMS.txt`). License inventory: 562 dependency entries, 256 distinct license texts, 0 manual metadata review gaps. The Windows NSIS installer and install → launch/API/UI smoke → same-version repair → relaunch → uninstall cycle passed outside the sandbox. This is not an old-version upgrade test; run the manual guide on the target laptop.
+- Full backend suite on patched pytest: **119 passed, 1 skipped**. The skip is the Windows symlink privilege case (WinError 1314). Python `pip-audit` checks of `backend/requirements.txt` and `backend/requirements-transcription.txt`: **no known vulnerabilities**.
+- `npm audit --omit=dev --audit-level=low`: **0 vulnerabilities**. Full npm audit: **11 moderate, 1 high**, all in dev/build dependencies (`electron-builder` transitive toolchain and `tar`). npm's suggested fix requires an Electron Builder major downgrade; the high `tar` fix crosses its major range. These were not forced without compatibility validation.
+- Host has Oracle Java `23.0.1`; Java 23 is end-of-support ([Adoptium support schedule](https://adoptium.net/support/)). The Tika implementation accepts Java 17+, but use a currently supported LTS Java runtime for release testing and review Tika compatibility before enabling legacy Office extraction. Ollama executable is installed but no Ollama process was running during this check; no inference was run. CLIP/Whisper real-model checks remain pending.
+- The final package was rebuilt after the code/dependency updates; release artifacts are ignored local outputs and are not committed or published. The installer is unsigned because no signing certificate is configured.
 
 ## Feature status
 
@@ -32,7 +41,7 @@ No arbitrary completion percentage is assigned. No feature is marked “Verified
 
 ## Verification performed in this environment
 
-- `npm run test:backend`: **116 passed, 1 skipped**. The skipped symlink-retarget fixture could not create a Windows symlink because the environment denied the required privilege (WinError 1314); the reparse/symlink refusal path remains manually unverified on Windows.
+- Final `npm run test:all`: Electron/renderer **11 passed**; backend **119 passed, 1 skipped**. The skipped symlink-retarget fixture could not create a Windows symlink because the environment denied the required privilege (WinError 1314); the reparse/symlink refusal path remains manually unverified on Windows.
 - `npm test`: **11 passed**. `package.json` now provides canonical `test`, `test:backend` and `test:all` commands; the Windows backend runner uses a shell wrapper because direct Node-child execution triggers a native `_sqlite3` DLL initialization failure in this environment.
 - `npm run build`: passed after Dashboard, onboarding, privacy disclosure, and storage category changes.
 - `python -m compileall -q backend/recallx_api`, `node --check electron/main.cjs`, `node --check electron/preload.cjs` and `git diff --check`: passed.
@@ -40,9 +49,8 @@ No arbitrary completion percentage is assigned. No feature is marked “Verified
 - Existing SQLite query benchmark: 100k synthetic files returned 100 results in 93.9 ms uncached and 7.0 ms cached, but recall@100 was 2.3% for its known relevant set. These numbers are workload-specific; relevance needs work/evaluation before any quality claim.
 - Existing one-run Tika smoke check on Windows 10.0.26200 / Java 23.0.1 / Tika 4.3.0: `.doc` 2.13 s, `.ppt` 1.72 s, `.xls` 1.72 s. One small upstream fixture per format is not a stress or security test.
 - Live Ollama, CLIP inference and transcription model evaluation: **not run**. Model tests in the backend suite use mocks unless explicitly stated otherwise.
-- `npm run package:win`: renderer build, PyInstaller backend package, license inventory (561 dependency entries / 256 distinct license texts / 0 manual license metadata gaps), and Electron `win-unpacked` packaging succeeded. NSIS failed fetching a GitHub-hosted tool because `getaddrinfo ENOTFOUND github.com`; no installer was produced.
-- `node scripts/smoke-packaged.cjs`: failed with exit code `2147483651` before writing the main-process smoke log. Electron exited before loading `electron/main.cjs`; the exact native cause is unresolved and remains a release blocker.
-- `npm audit --omit=dev --audit-level=high`: blocked by `getaddrinfo ENOTFOUND registry.npmjs.org`; no advisory result obtained. `pip-audit` could not run because the module is not installed, and package-index network access is unavailable; no Python advisory result obtained.
+- Initial `npm run package:win` and packaged smoke attempts failed inside the managed sandbox (NSIS resource network access, then Electron `2147483651`). Both issues were retested outside the sandbox and passed; see the release blocker retest above.
+- `npm audit --omit=dev --audit-level=low`: **0 vulnerabilities**. Full npm audit: **11 moderate, 1 high** in development/build dependencies. `pip-audit` reported no known vulnerabilities in either Python requirements file.
 
 ## Security findings
 
@@ -76,12 +84,11 @@ Release automation now retains candidate builds as workflow artifacts only. It d
 
 ## Blocking issues
 
-1. Reproduce and resolve packaged Electron/backend startup failure and pass standard, transcription-enabled and unpacked Windows smoke/install checks. The latest local unpacked candidate reproduced the pre-main exit code `2147483651`.
-2. Complete Windows manual feature workflows in `WINDOWS_MANUAL_TEST_GUIDE.md`, including filesystem watchers, Quick Recall, Recycle Bin and upgrade/uninstall persistence.
-3. Complete screen-reader, keyboard-only, focus restoration, reduced-motion, contrast and resizing checks; add UI automation/accessibility checks where practical.
-4. Run real CLIP, faster-whisper and Ollama workflows with labeled fixtures; record quality, resources, cancellation and restart behavior. A mock is not evidence of inference quality.
-5. Decide the public-release policy for unsandboxed optional Tika, and finish the dependency/SBOM and installed-Java advisory review.
-6. Run `npm audit --omit=dev --audit-level=high` and `python -m pip_audit -r backend/requirements.txt` against the exact release commit once package-index access is available; resolve or explicitly review findings.
+1. Run the documented Windows workflows on the target laptop, including watcher behavior, Quick Recall, Recycle Bin, clean standard-user install, old-version upgrade, and data retention.
+2. Complete screen-reader, keyboard-only, focus restoration, reduced-motion, contrast and resizing checks; add UI automation/accessibility checks where practical.
+3. Run real CLIP, faster-whisper and Ollama workflows with labeled fixtures; record quality, resources, cancellation and restart behavior. A mock is not evidence of inference quality.
+4. Decide the public-release policy for unsandboxed optional Tika. Test on a supported Java LTS runtime; the current workstation's Java 23.0.1 is out of support.
+5. Review and resolve or explicitly accept the full npm audit findings in build tooling (11 moderate, 1 high). Do not use an unverified major override/downgrade.
 
 ## Non-blocking but required documentation work
 
