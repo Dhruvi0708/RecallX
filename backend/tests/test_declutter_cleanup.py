@@ -1,8 +1,10 @@
 import hashlib
 from pathlib import Path
 
+import pytest
+
 from recallx_api import main
-from recallx_api.storage import activity_timeline, begin_scan, finish_scan, remove_indexed_file, search_files, stage_files
+from recallx_api.storage import activity_timeline, begin_scan, finish_scan, get_indexed_file_identity, remove_indexed_file, search_files, stage_files
 
 
 def _indexed_doc(tmp_path, monkeypatch):
@@ -39,3 +41,16 @@ def test_cleanup_location_exposes_indexed_hash_and_delete_records_observed_activ
     assert events[0]["relative_path"] == source.name
     assert events[0]["file_id"] is None
     assert source.exists()  # index cleanup alone never deletes the original file
+
+
+def test_indexed_file_path_rejects_symlink_retarget_after_scan(tmp_path, monkeypatch):
+    source, file_id, _ = _indexed_doc(tmp_path, monkeypatch)
+    destination = source.with_name("other.txt")
+    source.rename(destination)
+    try:
+        source.symlink_to(destination)
+    except OSError as error:
+        pytest.skip(f"Symlink creation is not permitted in this environment: {error}")
+
+    with pytest.raises(ValueError, match="symbolic link or reparse point"):
+        get_indexed_file_identity(file_id)

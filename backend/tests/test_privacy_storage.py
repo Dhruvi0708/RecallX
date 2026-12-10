@@ -55,6 +55,7 @@ def test_privacy_report_lists_metadata_without_exposing_indexed_text(tmp_path, m
     assert report["folders"][0]["folder_id"] == folder_id
     assert report["files"][0]["relative_path"] == "private.txt"
     assert report["files"][0]["text_characters"] == len("confidential phrase")
+    assert report["category_breakdown"] == [{"category": "Document", "file_count": 1, "size_bytes": len("confidential phrase")}]
     assert "confidential phrase" not in repr(report)
 
 

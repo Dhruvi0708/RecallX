@@ -135,6 +135,8 @@ def scan_folder(
             relative_path = Path(entry.path).relative_to(root).as_posix()
             try:
                 if entry.is_dir(follow_symlinks=False):
+                    if getattr(entry, "is_junction", lambda: False)():
+                        continue
                     if entry.name.casefold() not in SKIPPED_DIRECTORIES and not is_excluded(root, Path(entry.path)):
                         folders.append(Path(entry.path))
                     continue

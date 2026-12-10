@@ -164,4 +164,33 @@ In Ask Your Files, choose a saved project, ask about a fact that exists only in 
 
 The current optional Java parser still runs with the RecallX backend user's Windows token. The app does not add firewall rules or claim OS-enforced network denial. Until the native AppContainer launcher described in `docs/TIKA_SECURITY_REVIEW.md` is implemented and verified, use optional Tika only for trusted files. Do not treat a Windows firewall rule applied to the whole RecallX/Java installation as a substitute for per-process isolation unless an administrator explicitly owns that policy change.
 
-6. For video-frame retrieval, explicitly install CLIP through Privacy Center and index the fixture. Use a short video with visually distinct scenes (for example a beach, then a red vehicle, then a forest); set the frame interval to 5 seconds. Search each scene in ordinary Search, open the video result, and confirm the player seeks to the returned `Frame at mm:ss`. Change the interval to 20 seconds and confirm the setting persists and videos reindex. Cancel during a large video and confirm the job stops without retaining partial embeddings. Modify the source video and confirm the old frame result disappears until it is reindexed. Record fixture duration, interval, number of frames, query/top result, latency, CPU and peak RSS. This is the required real-CLIP acceptance test; synthetic embedding tests do not establish retrieval accuracy.
+## Real model evaluation
+
+1. For video-frame retrieval, explicitly install CLIP through Privacy Center and index the fixture. Use a short video with visually distinct scenes (for example a beach, then a red vehicle, then a forest); set the frame interval to 5 seconds. Search each scene in ordinary Search, open the video result, and confirm the player seeks to the returned `Frame at mm:ss`. Change the interval to 20 seconds and confirm the setting persists and videos reindex. Cancel during a large video and confirm the job stops without retaining partial embeddings. Modify the source video and confirm the old frame result disappears until it is reindexed. Record fixture duration, interval, number of frames, query/top result, latency, CPU and peak RSS. Synthetic embedding tests do not establish retrieval accuracy.
+
+## Clean install, upgrade and uninstall
+
+Run each command on its supported native Windows architecture, one at a time, and retain the full console output and checksums:
+
+```powershell
+npm run package:win
+npm run package:win:transcription
+npm run package:win-arm64
+```
+
+Use a clean standard-user Windows profile/VM with no Node.js or Python installed. The x64 packaging commands should produce the NSIS installer, an unpacked app directory under `release/`, a backend executable and checksum file. Install the standard x64 installer, launch from Start menu, index a disposable fixture, quit and relaunch, and confirm the same index/settings remain. Install the transcription-enabled build separately and verify its optional runtime state; do not infer transcription success without a real short speech fixture and explicit model download. ARM64 requires an ARM64 Windows host.
+
+For upgrade behavior, install an older test build in that disposable profile, create a small index and a local preference, then install the candidate over it. Confirm user data is preserved and the API/schema migration completes. For uninstall, record whether `%LOCALAPPDATA%\RecallX` remains; confirm uninstall removes program files/shortcuts while preserving the user library unless a separate in-app reset was explicitly requested. Repeat install/start/restart/uninstall once with no prior user data.
+
+**Expected:** packaged Electron loads the renderer, starts the bundled API, logs a successful health marker, and reaches the main window; no manual Node/Python install is needed. **Failure:** executable exits before the first window, backend health times out, bundled resources are missing, upgrade loses data, or uninstall silently deletes the local index. Inspect app `main.log`, `api.log`, crash metadata and the packaging smoke log. This clean-machine workflow is a release gate; the earlier packaged launch failure remains unresolved until this passes.
+
+## Accessibility and visual checks
+
+On each major page (Dashboard, Search, Folders, Discover tabs, Timeline, Collections, Privacy Center, onboarding, preview and confirmation dialogs):
+
+1. Use Tab/Shift+Tab only. Confirm every interactive element is reachable, focus is visible, and tab order follows the page visually. Use Enter/Space to activate controls and Escape to close a dialog where expected; confirm focus returns to the control that opened it.
+2. Use Narrator. Confirm landmarks, headings, dialog names, form labels, button purposes, loading/error announcements and result counts are understandable without relying on color or icon shape.
+3. Check light and dark themes at 100%, 150% and 200% Windows text scaling and at 800×650 minimum app size. Confirm no clipped controls, hidden actions, horizontal page overflow or unreadable text.
+4. Enable Windows **Settings → Accessibility → Visual effects → Animation effects: Off** and confirm transitions remain usable. Check contrast for muted/help/error text and keyboard focus against both themes.
+
+Record each page and result. Any unreachable action, focus trap/loss, unnamed control, clipped content, or meaning conveyed only by color is a failure. There is no automated DOM accessibility suite in this repository yet; the manual assistive-technology pass is required.

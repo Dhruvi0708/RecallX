@@ -10,6 +10,37 @@ def test_health_route_reports_service_status() -> None:
     assert health_check() == {"status": "ok", "service": "recallx-local-api"}
 
 
+def test_local_api_middleware_rejects_missing_and_invalid_tokens(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from recallx_api.main import require_local_api_token
+
+    monkeypatch.setenv("RECALLX_API_TOKEN", "a" * 64)
+    rejected = []
+
+    async def next_response(_request):
+        rejected.append("called")
+        return "authorized"
+
+    def run(coroutine):
+        with pytest.raises(StopIteration) as result:
+            coroutine.send(None)
+        return result.value.value
+
+    request = SimpleNamespace(method="GET", headers={})
+    response = run(require_local_api_token(request, next_response))
+    assert response.status_code == 401
+    assert rejected == []
+
+    request = SimpleNamespace(method="GET", headers={"authorization": "Bearer " + "b" * 64})
+    response = run(require_local_api_token(request, next_response))
+    assert response.status_code == 401
+    assert rejected == []
+
+    request = SimpleNamespace(method="GET", headers={"authorization": "Bearer " + "a" * 64})
+    assert run(require_local_api_token(request, next_response)) == "authorized"
+    assert rejected == ["called"]
+
+
 def test_fastapi_lifespan_configures_and_stops_watcher_without_socket_loop(monkeypatch) -> None:
     from recallx_api import main as api
 

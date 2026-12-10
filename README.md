@@ -32,20 +32,24 @@ Product site: [dhruvi0708.github.io/RecallX](https://dhruvi0708.github.io/Recall
 - See scan progress, stop an active scan, and review file counts by type.
 - Switch between light and dark appearance. The choice is remembered on this device.
 
-RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not modify or upload original files. ZIP and EPUB archives are read in place; bounded text members are indexed in memory without extracting archive paths to disk. Semantic indexing downloads model weights once from Hugging Face when the user enables it; document contents and embeddings remain local. AI answers use a local Ollama model, so questions and retrieved passages stay on this device and do not incur hosted model usage charges. Legacy binary Office formats (`.doc`, `.ppt`, `.xls`) still do not have text extraction.
+RecallX reads supported document text and performs local OCR on screenshots, supported images, and image-only PDF pages. It does not upload original files. Normal indexing and previews leave originals in place; the separate Declutter action can move a selected file to the OS Recycle Bin only after explicit confirmation. ZIP and EPUB archives are read in place; bounded text members are indexed in memory without extracting archive paths to disk. Semantic indexing downloads model weights once from Hugging Face when the user enables it; document contents and embeddings remain local. AI answers use a local Ollama model, so questions and retrieved passages stay on this device and do not incur hosted model usage charges. Legacy binary Office extraction for `.doc`, `.ppt`, and `.xls` is optional, requires Java 17+, and uses Apache Tika after explicit installation consent. The parser is not OS-sandboxed and runs with the current user's filesystem/network permissions; enable it only for trusted documents. See [Tika security review](docs/TIKA_SECURITY_REVIEW.md).
 
 After installing this update, scan your folders again to add OCR text, screenshot preview data, visual similarity hashes, and exact-duplicate fingerprints to existing library entries. Activity sessions record changes observed from this update onward; older history is not reconstructed.
 
-Supported types include PDF, DOC/DOCX, TXT, RTF, PPT/PPTX, XLS/XLSX, CSV, PNG/JPG/JPEG/WEBP, common source code and configuration files, ZIP, EPUB, and common audio/video formats for file search and preview. Exact duplicate fingerprints are currently calculated for supported files up to 64 MB; larger files are skipped to keep indexing responsive. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
+Supported extraction behavior, limits and optional runtime requirements are listed in [the supported file format matrix](docs/SUPPORTED_FILE_FORMATS.md). Exact duplicate fingerprints are currently calculated for supported files up to 64 MB; larger files are skipped to keep indexing responsive. Unsupported files are counted and skipped. Common build folders such as `.git`, `node_modules`, `.venv`, `dist`, and `build` are skipped.
 
 ## Privacy and data
 
 Open the **Privacy Center** in RecallX to review indexed folder paths and file metadata, control activity tracking and retention, remove indexed entries, clear history, or back up and restore the local library. Use a `.recallxignore` file in a selected folder to exclude private paths; one glob pattern per line. Full reset and destructive index actions require a native confirmation dialog. Read [SECURITY.md](SECURITY.md) for the reporting policy and [ARCHITECTURE.md](ARCHITECTURE.md) for data flow and trust boundaries.
 
-The SQLite index is not encrypted separately; access follows the current OS account's file permissions. Model downloads are initiated only when the user enables semantic indexing. Audio/video playback is supported, but transcription is not. No telemetry is enabled by default.
+The SQLite index is not encrypted separately; access follows the current OS account's file permissions. Optional model downloads require a user action; audio/video transcription and CLIP image search are optional and require consent and model downloads. The standard installer does not include the faster-whisper runtime; transcription requires the separately packaged optional-runtime build. No telemetry is enabled by default.
 
 ## Project docs
 
+- [User guide](USER_GUIDE.md)
+- [Developer setup](docs/DEVELOPER_SETUP.md)
+- [Supported file formats](docs/SUPPORTED_FILE_FORMATS.md)
+- [Troubleshooting](docs/TROUBLESHOOTING.md)
 - [Development roadmap and implementation status](ROADMAP.md)
 - [Features 3–15: implementation and remaining work](docs/ROADMAP_3_15_STATUS.md)
 - [Website deployment](DEPLOYMENT.md)
@@ -57,6 +61,7 @@ The SQLite index is not encrypted separately; access follows the current OS acco
 - [Premium multi-page site source](website/)
 - [Brand notes](docs/BRAND.md)
 - [Third-party software and model notices](THIRD_PARTY_NOTICES.md)
+- [Release readiness and known limitations](docs/RELEASE_READINESS.md)
 
 ## Stack
 
@@ -146,6 +151,8 @@ Run the API on loopback only. `npm run electron:dev` and `npm run electron:previ
 
 ```bash
 npm run build
-cd backend
-.venv\Scripts\python.exe -m pytest -q
+npm test
+npm run test:backend
 ```
+
+`npm test` runs the Electron and renderer Node test suites. `npm run test:backend` runs pytest for `backend/tests` using the active Python environment; create and activate `backend/.venv` and install `backend/requirements.txt` first. `npm run test:all` runs both suites in sequence.

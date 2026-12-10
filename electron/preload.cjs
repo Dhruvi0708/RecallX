@@ -15,7 +15,6 @@ contextBridge.exposeInMainWorld('recallx', {
   runPluginSearch: (pluginId, actionId) => ipcRenderer.invoke('recallx:plugins-run-search', pluginId, actionId),
   getPrivacyModels: () => ipcRenderer.invoke('recallx:privacy-models'),
   selectOllamaAnswerModel: modelName => ipcRenderer.invoke('recallx:privacy-ollama-select-model', modelName),
-  selectOllamaAnswerModel: modelName => ipcRenderer.invoke('recallx:privacy-ollama-select-model', modelName),
   installTika: () => ipcRenderer.invoke('recallx:tika-install'),
   getTikaJob: jobId => ipcRenderer.invoke('recallx:tika-job', jobId),
   cancelTikaInstall: jobId => ipcRenderer.invoke('recallx:tika-cancel', jobId),

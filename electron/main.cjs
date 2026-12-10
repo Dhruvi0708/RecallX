@@ -164,10 +164,13 @@ function allowTrustedExternal(url) {
 }
 
 function installContentSecurityPolicy() {
+  const devConnectSources = process.argv.includes('--dev-server') ? ' http://127.0.0.1:5173 ws://127.0.0.1:5173' : ''
+  session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false))
+  session.defaultSession.setPermissionCheckHandler(() => false)
   session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
     callback({ responseHeaders: {
       ...details.responseHeaders,
-      'Content-Security-Policy': [`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${apiPort} http://127.0.0.1:5173 ws://127.0.0.1:5173; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`],
+      'Content-Security-Policy': [`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' http://127.0.0.1:${apiPort}${devConnectSources}; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`],
       'X-Content-Type-Options': ['nosniff'],
       'Referrer-Policy': ['no-referrer'],
     } })

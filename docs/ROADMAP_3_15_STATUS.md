@@ -1,6 +1,6 @@
 # RecallX roadmap status: features 1–15
 
-Status after the December 8, 2026 implementation pass. “Partial” means the user-facing foundation exists, while one or more roadmap capabilities are still missing.
+Status after the December 10, 2026 implementation and release-preparation pass. “Partial” means the user-facing foundation exists, while one or more roadmap capabilities are still missing. See [release readiness](RELEASE_READINESS.md) for verified checks and blockers.
 
 ## 1. Automatic file indexing — substantially implemented
 
@@ -97,6 +97,8 @@ Status after the December 8, 2026 implementation pass. “Partial” means the u
 **Working:** redesigned dashboard, recent/pinned library views, tags and notes, list/grid results, filters, command palette, onboarding, empty/error/progress states, keyboard and screen-reader labels, responsive layouts, dark/light themes, native folder drag-and-drop, customizable accent colors, an interactive fictional sample library, and OS-generated thumbnails in grid search.
 
 **Remaining:** generated thumbnails depend on installed Windows file preview handlers and may fall back to type icons. The sample library is an interactive sandbox with fictional sample records; it does not add files to or search the user’s real index.
+
+**2026-12-10 polish update:** dashboard summary cards now derive index size/count and category totals from local data; recent files, pins, saved projects, search history, rediscovery picks, indexing state and local Ollama status are connected. Onboarding now links folder choice to optional AI guidance and explicit indexing-preference / first-search actions. Screen-reader, keyboard-only, focus restoration, reduced-motion and target-window-size checks remain pending.
 
 ## Changes completed in this pass (2026-12-10 continuation)
 

@@ -10,7 +10,8 @@ React renderer (sandboxed) ── narrow preload IPC ── Electron main proces
                                                          │
                                       SQLite / FTS5 / local model caches
                                                          │
-                                   folders selected by the user (read-only)
+                                   folders selected by the user (read-only during indexing;
+                                   separately confirmed OS Recycle Bin action is available)
 ```
 
 ## Data flow

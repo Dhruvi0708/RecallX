@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -1618,6 +1619,23 @@ def list_visual_candidates(exclude_file_id: int, folder_id: str | None = None) -
              "ocr_lines": json.loads(row["ocr_lines_json"]), "image_hash": row["image_hash"]} for row in rows]
 
 
+def _resolve_indexed_regular_file(root: Path, relative_path: str) -> Path:
+    """Reject links/reparse points in the indexed path before resolving it."""
+    current = root
+    for part in Path(relative_path).parts:
+        current = current / part
+        info = current.lstat()
+        attributes = int(getattr(info, "st_file_attributes", 0))
+        if stat.S_ISLNK(info.st_mode) or attributes & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+            raise ValueError("The indexed file path now contains a symbolic link or reparse point.")
+    resolved_root = root.resolve(strict=True)
+    target = current.resolve(strict=True)
+    target.relative_to(resolved_root)
+    if not target.is_file():
+        raise OSError("The indexed file is no longer a regular file.")
+    return target
+
+
 def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     """Resolve a file preview only when it remains inside its indexed folder."""
     with _connect() as connection:
@@ -1629,8 +1647,7 @@ def get_indexed_file_path(file_id: int) -> tuple[Path, str] | None:
     if row is None:
         return None
     root = Path(row["folder_path"]).resolve(strict=True)
-    target = (root / row["relative_path"]).resolve(strict=True)
-    target.relative_to(root)
+    target = _resolve_indexed_regular_file(root, str(row["relative_path"]))
     return target, str(row["extension"]).casefold()
 
 
@@ -1644,10 +1661,7 @@ def get_indexed_file_identity(file_id: int) -> dict[str, object] | None:
     if row is None:
         return None
     root = Path(str(row["folder_path"])).resolve(strict=True)
-    target = (root / str(row["relative_path"])).resolve(strict=True)
-    target.relative_to(root)
-    if not target.is_file():
-        raise OSError("The indexed file is no longer a regular file.")
+    target = _resolve_indexed_regular_file(root, str(row["relative_path"]))
     return {"path": str(target), "extension": str(row["extension"]).casefold(),
             "size_bytes": int(row["size_bytes"]), "content_hash": str(row["content_hash"] or "")}
 
@@ -1689,6 +1703,10 @@ def privacy_report(limit: int = 100, offset: int = 0) -> dict[str, object]:
             "SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes),0) AS size_bytes, "
             "COALESCE(SUM(length(text_content)),0) AS text_characters FROM files"
         ).fetchone()
+        category_rows = connection.execute(
+            "SELECT category, COUNT(*) AS file_count, COALESCE(SUM(size_bytes),0) AS size_bytes "
+            "FROM files GROUP BY category ORDER BY size_bytes DESC, category COLLATE NOCASE"
+        ).fetchall()
         rows = connection.execute(
             "SELECT f.id AS file_id, d.name AS folder_name, f.name, f.relative_path, f.extension, f.category, "
             "f.size_bytes, f.modified_at, length(f.text_content) AS text_characters FROM files f "
@@ -1709,6 +1727,7 @@ def privacy_report(limit: int = 100, offset: int = 0) -> dict[str, object]:
         "indexed_file_bytes": int(totals["size_bytes"]), "text_characters": int(totals["text_characters"]),
         "activity_events": activity_count, "saved_searches": history_count,
         "activity_tracking": activity_preferences["enabled"], "activity_retention_days": activity_preferences["retention_days"],
+        "category_breakdown": [dict(row) for row in category_rows],
         "folders": [dict(row) for row in folders],
         "files": [dict(row) for row in rows], "offset": max(0, offset), "limit": max(1, min(limit, 250)),
     }

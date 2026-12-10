@@ -183,6 +183,13 @@ Percentages are calculated as accepted criteria met / total criteria for each fe
 
 ## Implementation order and release gates
 
+### 2026-12-10 release-preparation continuation
+
+- Dashboard now displays category totals and actual recent, pinned, saved-project, search-history and rediscovery data; sample content is explicitly marked fictional. Onboarding's folder selection flows into optional AI guidance, then offers indexing preferences and first search. Privacy Center discloses Tika's same-user filesystem/network access.
+- Indexed file path resolution rejects symlink/reparse-point components; scanner skips junction directories where the platform exposes that check. A Windows symlink test is present but skipped in this environment because symlink creation was denied.
+- Added canonical `npm test`, `npm run test:backend` and `npm run test:all`; CI now runs the Electron/renderer suite. Release workflow only retains candidate artifacts and does not publish a GitHub Release.
+- Release remains **NO-GO**: packaged Electron exits before the main-process smoke marker (`2147483651`), NSIS download and dependency audit require unavailable GitHub/npm registry DNS, and real-model plus target-Windows workflows remain outstanding. See `docs/RELEASE_READINESS.md` for recorded test and packaging evidence.
+
 1. **Milestone 1 — Foundation and reliability:** repository/test baseline; indexing and storage recovery; advanced search correctness/cache invalidation; Quick Recall shortcut/search; backend/Electron startup and shutdown.
 2. **Milestone 2 — File and memory intelligence:** Memory Search, Preview, Screenshot Intelligence, Additional Content Support.
 3. **Milestone 3 — Knowledge and organization:** Knowledge Graph, Project Discovery, Time Machine, Version Intelligence.

@@ -1,15 +1,15 @@
 # Desktop release guide
 
-The repository has native packaging workflows for Windows x64/ARM64, Linux x64, and macOS Intel/Apple Silicon. Hosted workflows build on native runners; they run backend and Electron file-policy checks, package the app and API, smoke-check installers where supported, and attach SHA-256 checksums. A tag release is created only after every matrix build passes.
+The repository has native packaging workflows for Windows x64/ARM64, Linux x64, and macOS Intel/Apple Silicon. Hosted workflows build on native runners, run backend plus Electron/renderer checks, package the app and API, smoke-check installers where supported, and retain checksum-bearing candidate files as workflow artifacts. They do not create or publish a GitHub Release; review and publish artifacts manually only after the release gates below pass.
 
 ## Prepare a release
 
 1. Update `version` in `package.json` and document user-visible changes in `CHANGELOG.md`.
 2. Review the diff and run the local build and backend tests.
-3. Push a tag exactly matching the package version, such as `v0.1.0`. The release workflow also supports manual dispatch with an existing matching tag.
-4. Review every platform artifact and `SHA256SUMS.txt` on the GitHub Release page before sharing it.
+3. Run the release-candidate workflow with a tag exactly matching the package version, such as `v0.1.0` (or push that tag only when its Actions run should build candidates). The workflow uploads candidates to Actions artifacts and does not publish them.
+4. Review every platform artifact and checksum from the Actions run before manually creating any public release.
 
-`v0.*` and alpha/beta/rc tags are marked prerelease. Tags for later versions are marked stable. Do not create a stable release until the native builds, installers, and clean-install experience have been reviewed.
+If you later create a GitHub Release manually, mark `v0.*` and alpha/beta/rc versions as prereleases. Do not create a stable release until the native builds, installers, clean-install experience and every blocking item in `docs/RELEASE_READINESS.md` have been reviewed.
 
 ## Signing status
 
@@ -22,6 +22,7 @@ Automatic in-app updates are intentionally not enabled. Enable them only after s
 Build on the matching native OS/architecture. The commands validate the host, compile the desktop app, bundle the local API, generate a third-party license inventory, run the packaged smoke check, and write checksums:
 
 - Windows x64: `npm run package:win`
+- Windows x64 with the optional faster-whisper runtime: `npm run package:win:transcription`
 - Windows ARM64: `npm run package:win-arm64`
 - Linux x64: `npm run package:linux`
 - macOS native architecture: `npm run package:mac`

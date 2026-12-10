@@ -10,4 +10,4 @@ Please do not publish exploit details in a public issue. Use GitHub's private vu
 
 ## Security notes
 
-RecallX binds its local API to loopback and requires a per-session token. The index follows the current OS account's file permissions and is not separately encrypted. Semantic model downloads require a network connection the first time; document contents are processed locally. See [README.md](README.md#privacy-and-data) for current limitations.
+RecallX binds its local API to loopback and requires a random per-session token. The token is not a boundary against malware running as the same Windows user. The index follows the current OS account's file permissions and is not separately encrypted. Semantic and other optional model downloads need a network connection the first time; document contents are processed locally. Optional Apache Tika has not been placed in an OS sandbox and should only parse trusted legacy Office files. See [release readiness](docs/RELEASE_READINESS.md) and [Tika security review](docs/TIKA_SECURITY_REVIEW.md) for trust boundaries and open checks.
