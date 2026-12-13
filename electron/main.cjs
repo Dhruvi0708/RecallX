@@ -227,6 +227,11 @@ ipcMain.handle('recallx:check-api', async event => {
   try { await callLocalApi('/api/health'); return true } catch { return false }
 })
 
+ipcMain.handle('recallx:app-version', event => {
+  assertTrustedSender(event)
+  return app.getVersion()
+})
+
 ipcMain.handle('recallx:list-folders', async event => {
   assertTrustedSender(event)
   return callLocalApi('/api/folders')

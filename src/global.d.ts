@@ -254,6 +254,7 @@ interface RecallXPreferences {
 }
 
 interface RecallXDesktopBridge {
+  getAppVersion: () => Promise<string>
   checkApi: () => Promise<boolean>
   selectFolder: () => Promise<RecallXFolder | null>
   addDroppedFolder: (file: File) => Promise<{ scan_id: string; folder_id: string; folder_name: string; status: string }>

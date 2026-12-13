@@ -125,6 +125,9 @@ button:focus-visible, input:focus-visible { outline: 3px solid #a8c66b; outline-
 :root[data-theme='dark'] .index-health-dot { background:#a6c77a; }
 .preferences-dialog { width:min(560px,100%); overflow:hidden; border:1px solid var(--line); border-radius:15px; background:var(--surface); box-shadow:0 25px 90px rgba(0,0,0,.32); }
 .preferences-fields { display:grid; gap:21px; padding:22px; }
+.preferences-about { display:grid; gap:5px; margin:0 22px 16px; padding:12px 14px; border:1px solid var(--line); border-radius:9px; background:var(--surface-soft); color:var(--body); font-size:12px; }
+.preferences-about strong { color:var(--ink); font-size:13px; }
+.preferences-about small { color:var(--muted); line-height:1.5; }
 .preferences-shortcut { display:grid; gap:8px; color:var(--ink); font-size:12px; font-weight:650; }
 .preferences-shortcut input { width:100%; min-height:42px; padding:0 12px; border:1px solid var(--line); border-radius:8px; background:var(--surface-soft); color:var(--ink); font:12px Consolas,monospace; }
 .preferences-shortcut small,.preferences-login small { display:block; margin-top:5px; color:var(--muted); font-size:10px; font-weight:400; }
@@ -502,6 +505,7 @@ body.quick-search-window #root { height:100%; padding:10px }
   .local-ai-card { align-items:flex-start; flex-wrap:wrap; padding:11px }
   .index-health-panel { align-items:flex-start; flex-direction:column; }
   .preferences-fields { padding:16px; }
+   .preferences-about { margin:0 16px 14px; }
   .preferences-dialog .preview-header { padding:14px; }
   .discover-panel { padding:11px; }
   .project-discovery-grid { grid-template-columns:1fr; }

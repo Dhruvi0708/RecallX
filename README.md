@@ -115,7 +115,9 @@ On Windows x64, run:
 npm run package:win
 ```
 
-The installer is written to `release/RecallX-0.1.0-Windows-x64.exe`.
+The installer filename uses the product version from `package.json` and is also shown in Preferences → About RecallX. The API implementation version displayed in local diagnostics is internal backend metadata and is not the RecallX product version.
+
+Private alpha testers should follow [`docs/PRIVATE_BETA_GUIDE.md`](docs/PRIVATE_BETA_GUIDE.md) and verify the installer checksum in `release/SHA256SUMS.txt`.
 
 On Linux x64, run `npm run package:linux` to build an AppImage and Debian package in `release/`. On macOS, run `npm run package:mac` on the target Mac to build a DMG and ZIP for that machine's architecture. The macOS build creates its native `.icns` icon with the bundled `sips` and `iconutil` tools. Each native release bundles the Electron desktop app and Python API with OCR, PDF, and semantic-search dependencies, so end users do not need Node.js or Python. Semantic model weights are downloaded locally the first time meaning search is enabled; local AI answers remain optional and require Ollama.
 

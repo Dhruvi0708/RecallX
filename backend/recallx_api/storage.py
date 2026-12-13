@@ -887,6 +887,28 @@ def _fuzzy_fts_expression(connection: sqlite3.Connection, query: str) -> tuple[s
     return " AND ".join(alternatives), " ".join(suggestions)
 
 
+_RELAXED_SEARCH_STOPWORDS = {
+    "a", "an", "and", "are", "as", "at", "be", "because", "can", "could", "did", "do", "does",
+    "for", "from", "had", "has", "have", "how", "i", "if", "in", "is", "it", "me", "my", "of",
+    "on", "or", "our", "please", "that", "the", "their", "them", "there", "this", "to", "was", "were",
+    "what", "when", "where", "which", "who", "why", "with", "would", "you", "your",
+}
+
+
+def _relaxed_fts_terms(query: str) -> list[str]:
+    """Return safe, meaningful terms for an AND-miss fallback on plain prose."""
+    if '"' in query or re.search(r"\b(?:AND|OR|NOT)\b|[()]", query, re.IGNORECASE):
+        return []
+    terms = [term.casefold() for term in _WORD.findall(query)
+             if term.casefold() not in _RELAXED_SEARCH_STOPWORDS and len(term) >= 3]
+    return list(dict.fromkeys(terms))
+
+
+def _document_term_coverage(terms: list[str], name: str, relative_path: str, text: str) -> int:
+    document_terms = set(_WORD.findall(f"{name} {relative_path} {text}".casefold()))
+    return sum(any(token == term or token.startswith(term) for token in document_terms) for term in terms)
+
+
 def _add_metadata_filters(
     clause: str,
     params: list[object],
@@ -965,6 +987,7 @@ def _search_files_uncached(
     extension: str | None = None,
     file_ids: list[int] | None = None,
     dominant_color: str | None = None,
+    allow_relaxed_fallback: bool = True,
 ) -> list[dict[str, object]]:
     expression = _fts_expression(query)
     metadata_only = not expression
@@ -1000,6 +1023,7 @@ def _search_files_uncached(
         raise ValueError("Unsupported sort order")
     params.append(max(1, min(limit, 100)))
     fuzzy = False
+    relaxed = False
     suggestion = ""
     with _connect() as connection:
         if metadata_only:
@@ -1030,6 +1054,19 @@ def _search_files_uncached(
                 fuzzy_params = [fuzzy_expression, *params[1:]]
                 rows = connection.execute(select, fuzzy_params).fetchall()
                 fuzzy = bool(rows)
+            if allow_relaxed_fallback and not rows and not fuzzy:
+                relaxed_terms = _relaxed_fts_terms(query)
+                if len(relaxed_terms) >= 3:
+                    relaxed_expression = " OR ".join(f'"{term}"*' for term in relaxed_terms)
+                    relaxed_rows = connection.execute(select, [relaxed_expression, *params[1:]]).fetchall()
+                    scored_rows = []
+                    for row in relaxed_rows:
+                        coverage = _document_term_coverage(relaxed_terms, str(row["name"]), str(row["relative_path"]), str(row["text_content"]))
+                        if coverage >= 2:
+                            scored_rows.append((coverage, row))
+                    scored_rows.sort(key=lambda item: (-item[0], float(item[1]["rank"])))
+                    rows = [row for _, row in scored_rows]
+                    relaxed = bool(rows)
     with _connect() as connection:
         feedback_rows = connection.execute("SELECT file_id, rating FROM search_feedback WHERE query=?", (query.strip()[:300],)).fetchall()
     feedback = {int(item["file_id"]): int(item["rating"]) for item in feedback_rows}
@@ -1044,6 +1081,7 @@ def _search_files_uncached(
             "query_suggestion": suggestion if fuzzy else None,
             "feedback_rating": feedback.get(int(row["id"]), 0),
             "match_reasons": ["Matched your filters"] if metadata_only else _match_reasons(query, str(row["name"]), str(row["relative_path"]), str(row["text_content"]), fuzzy=fuzzy),
+            "relaxed_match": relaxed,
             "source_references": _source_references(
                 query, str(row["text_content"]), json.loads(row["page_texts_json"] or "[]"),
                 "Slide" if str(row["extension"]).upper() == "PPTX" else "Sheet" if str(row["extension"]).upper() == "XLSX" else "Frame" if str(row["extension"]).upper() in {"MP4", "WEBM", "MOV", "MKV", "AVI"} else "Audio" if str(row["extension"]).upper() in {"MP3", "WAV", "M4A", "OGG", "FLAC"} else "Page",
@@ -1051,6 +1089,9 @@ def _search_files_uncached(
         }
         for row in rows
     ]
+    if relaxed:
+        for item in results:
+            item["match_reasons"] = ["Matched related search terms", *[reason for reason in item["match_reasons"] if reason != "Matched your search"]]
     # Use only a small, query-specific ordering nudge so feedback improves recall without overriding relevance.
     results.sort(key=lambda item: int(item["feedback_rating"]), reverse=True)
     return results

@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 
 contextBridge.exposeInMainWorld('recallx', {
+  getAppVersion: () => ipcRenderer.invoke('recallx:app-version'),
   checkApi: () => ipcRenderer.invoke('recallx:check-api'),
   selectFolder: () => ipcRenderer.invoke('recallx:select-folder'),
   addDroppedFolder: file => ipcRenderer.invoke('recallx:add-dropped-folder', webUtils.getPathForFile(file)),

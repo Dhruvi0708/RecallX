@@ -1,6 +1,6 @@
 # Experimental legacy Office parser
 
-Updated 2026-12-10. RecallX can optionally extract text from binary `.doc`, `.ppt`, and `.xls` files with Apache Tika. Keyword and filename indexing continues when Tika or Java is unavailable.
+Updated 2026-12-13. RecallX can optionally extract text from binary `.doc`, `.ppt`, and `.xls` files with Apache Tika. Keyword and filename indexing continues when Tika or Java is unavailable.
 
 ## Approved package
 
@@ -36,6 +36,8 @@ On 2026-12-10, the actual Apache ZIP hash matched the value above. With an insta
 - [`testEXCEL.xls`](https://github.com/apache/tika/blob/main/tika-parsers/tika-parsers-standard/tika-parser-microsoft-module/src/test/resources/test-documents/testEXCEL.xls) — extracted sheet name and cell text.
 
 The upstream fixtures and 58.5 MiB ZIP used for this local check were temporary and are not included in the application repository. Actual fixture extraction passed on this workstation, but packaged Windows startup and target-device Java distributions remain manual checks.
+
+On 2026-12-13, RecallX's `legacy_office.detect_java()` was also checked with Eclipse Temurin OpenJDK **25.0.5.1+2 LTS** x64. The official JRE ZIP was SHA-256 verified (`3260a1b9899f30ac80d737daafc053042c525249f52d066101fbf81d78d73f25`), Java reported `25.0.5.1 LTS`, and RecallX returned `available: True` when `RECALLX_JAVA_HOME` pointed to that JRE. The temporary runtime was removed. This verifies runtime detection only: Tika 4.3.0 extraction on Java 25, its native-consent install flow, disable/cache cleanup, and removal were not run because no Tika component was installed and the test must use the app's explicit confirmation flow. Complete the Windows steps below before claiming Tika compatibility with Java 25.
 
 ## Windows smoke check
 

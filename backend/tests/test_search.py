@@ -50,6 +50,33 @@ def test_search_supports_phrase_boolean_and_typo_tolerance(tmp_path, monkeypatch
     assert typo[0]["query_suggestion"] == "alpha"
 
 
+def test_plain_prose_uses_bounded_related_term_fallback_only_after_strict_miss(tmp_path, monkeypatch):
+    monkeypatch.setenv("RECALLX_DATABASE_PATH", str(tmp_path / "natural-search.sqlite3"))
+    folder = tmp_path / "natural-library"
+    folder.mkdir()
+    scan_id = "d" * 32
+    folder_id, _ = begin_scan(scan_id, folder)
+    files = [
+        {"relative_path": "customer-call.txt", "name": "customer-call.txt", "extension": "TXT", "category": "Document",
+         "size_bytes": 100, "modified_at": "2026-12-01T12:00:00+00:00",
+         "text_content": "Customer considered leaving after slow onboarding with a renewal concern."},
+        {"relative_path": "customer-list.txt", "name": "customer-list.txt", "extension": "TXT", "category": "Document",
+         "size_bytes": 80, "modified_at": "2026-12-02T12:00:00+00:00",
+         "text_content": "A customer list and account directory."},
+    ]
+    stage_files(scan_id, folder_id, files)
+    finish_scan(scan_id, folder_id, {"files_seen": 2, "supported_count": 2, "unsupported_count": 0,
+                                    "total_bytes": 180, "errors_count": 0, "file_types": {"TXT": 2}})
+
+    relaxed = search_files("who thought this customer might leave after slow setup")
+    assert [row["name"] for row in relaxed] == ["customer-call.txt"]
+    assert relaxed[0]["relaxed_match"] is True
+    assert relaxed[0]["match_reasons"][0] == "Matched related search terms"
+    assert search_files("quasar submarine coordinates") == []
+    # Explicit Boolean and exact-phrase intent stays strict and never drops terms.
+    assert search_files('customer AND "submarine coordinates"') == []
+
+
 def test_search_combines_metadata_scope_and_source_references(tmp_path, monkeypatch):
     folder_id = _index_fixture(tmp_path, monkeypatch)
     candidates = search_files("alpha", folder_id=folder_id, category="Document", modified_after="2026-01-01", modified_before="2026-01-31", min_size=100, max_size=200, extension="txt")

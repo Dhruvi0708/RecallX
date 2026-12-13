@@ -1,0 +1,1232 @@
+{
+  "dataset": "RecallX private-alpha search set v1",
+  "dataset_file": "docs/benchmarks/alpha-search-evaluation.json",
+  "seed": 20261213,
+  "generated_at": "2026-12-12T19:10:53.418158+00:00",
+  "method": "SQLite FTS5 production lexical search, uncached; 9 timed repetitions/query",
+  "fixture_documents": 30,
+  "methods": {
+    "keyword": {
+      "train": {
+        "summary": {
+          "precision_at_5": 0.2333,
+          "precision_at_10": 0.1222,
+          "recall_at_10": 0.8389,
+          "recall_at_100": 0.8389,
+          "mrr": 0.8611,
+          "ndcg_at_10": 0.8367,
+          "query_count": 20,
+          "answerable_query_count": 18,
+          "no_result_query_count": 2,
+          "empty_query_false_positive_count": 0,
+          "relaxed_fallback_query_count": 0,
+          "latency_ms_p50": 8.556,
+          "latency_ms_p95": 12.03,
+          "latency_samples": 180
+        },
+        "queries": [
+          {
+            "id": "exact-filename",
+            "kind": "exact filename",
+            "q": "customer-retention-q4.xlsx",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "churn-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 10.64,
+            "latency_ms_p95": 11.671
+          },
+          {
+            "id": "partial-filename",
+            "kind": "partial filename",
+            "q": "retention-plan",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "retention-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.977,
+            "latency_ms_p95": 8.486
+          },
+          {
+            "id": "typo",
+            "kind": "typographical error",
+            "q": "northstr retrospective",
+            "relevant_count": 1,
+            "returned_count": 2,
+            "top_file_ids": [
+              "northstar-retro",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 9.083,
+            "latency_ms_p95": 14.426
+          },
+          {
+            "id": "phrase",
+            "kind": "exact phrase",
+            "q": "\"customer onboarding program\"",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "retention-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.964,
+            "latency_ms_p95": 8.374
+          },
+          {
+            "id": "content",
+            "kind": "document content",
+            "q": "multi-factor authentication device policy",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "access-guide"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 8.199,
+            "latency_ms_p95": 9.013
+          },
+          {
+            "id": "natural-language",
+            "kind": "natural language",
+            "q": "which customer was thinking of leaving because setup took too long",
+            "relevant_count": 2,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 11.419,
+            "latency_ms_p95": 16.244
+          },
+          {
+            "id": "date",
+            "kind": "date based",
+            "q": "",
+            "relevant_count": 4,
+            "returned_count": 6,
+            "top_file_ids": [
+              "walkthrough-video",
+              "watcher-code",
+              "sales-dashboard",
+              "northstar-retro",
+              "churn-notes",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.6,
+              "precision_at_10": 0.4,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 0.5,
+              "ndcg_at_10": 0.7486761295186739
+            },
+            "latency_ms_p50": 9.214,
+            "latency_ms_p95": 10.188
+          },
+          {
+            "id": "file-type",
+            "kind": "file type",
+            "q": "",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "presentation-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.375,
+            "latency_ms_p95": 8.301
+          },
+          {
+            "id": "folder",
+            "kind": "folder scoped",
+            "q": "launch retrospective",
+            "relevant_count": 2,
+            "returned_count": 2,
+            "top_file_ids": [
+              "northstar-retro",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.4,
+              "precision_at_10": 0.2,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 8.569,
+            "latency_ms_p95": 10.873
+          },
+          {
+            "id": "combined",
+            "kind": "combined content metadata",
+            "q": "customer renewal forecast",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "churn-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 10.125,
+            "latency_ms_p95": 11.345
+          },
+          {
+            "id": "screenshot-ocr",
+            "kind": "screenshot OCR and color metadata",
+            "q": "revenue customer segment chart",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "sales-dashboard"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.685,
+            "latency_ms_p95": 9.517
+          },
+          {
+            "id": "ambiguous-memory",
+            "kind": "ambiguous remembered description",
+            "q": "purple screenshot with keyboard focus ring and search labels",
+            "relevant_count": 1,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 7.839,
+            "latency_ms_p95": 10.639
+          },
+          {
+            "id": "versions",
+            "kind": "version specific",
+            "q": "RecallX roadmap 2025 archived semantic retrieval",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "roadmap-previous"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 10.06,
+            "latency_ms_p95": 10.415
+          },
+          {
+            "id": "no-result",
+            "kind": "no relevant result",
+            "q": "quasar submarine recipe",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 12.208,
+            "latency_ms_p95": 13.972
+          },
+          {
+            "id": "invoice",
+            "kind": "exact content phrase",
+            "q": "\"Payment due December 1, 2026\"",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "invoice-acme"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 10.048,
+            "latency_ms_p95": 11.602
+          },
+          {
+            "id": "onboarding-video",
+            "kind": "video timestamp transcript",
+            "q": "00:02:45 open a document preview",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "walkthrough-video"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 9.49,
+            "latency_ms_p95": 13.754
+          },
+          {
+            "id": "code-search",
+            "kind": "code content",
+            "q": "debounce locked files permission errors",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "watcher-code"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.237,
+            "latency_ms_p95": 10.83
+          },
+          {
+            "id": "accessibility",
+            "kind": "natural language design topic",
+            "q": "keyboard focus contrast screen reader accessibility",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "accessibility-research"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 7.796,
+            "latency_ms_p95": 9.843
+          },
+          {
+            "id": "old-tax",
+            "kind": "no relevant result",
+            "q": "tax checklist salary donation receipts",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 9.456,
+            "latency_ms_p95": 10.78
+          },
+          {
+            "id": "combined-type-date",
+            "kind": "combined date and type",
+            "q": "",
+            "relevant_count": 5,
+            "returned_count": 5,
+            "top_file_ids": [
+              "roadmap-current",
+              "indexing-milestone",
+              "accessibility-research",
+              "pdf-preview",
+              "invoice-acme"
+            ],
+            "metrics": {
+              "precision_at_5": 0.6,
+              "precision_at_10": 0.3,
+              "recall_at_10": 0.6,
+              "recall_at_100": 0.6,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6992148198508501
+            },
+            "latency_ms_p50": 6.73,
+            "latency_ms_p95": 8.556
+          }
+        ]
+      },
+      "heldout": {
+        "summary": {
+          "precision_at_5": 0.1143,
+          "precision_at_10": 0.0571,
+          "recall_at_10": 0.5,
+          "recall_at_100": 0.5,
+          "mrr": 0.5714,
+          "ndcg_at_10": 0.5162,
+          "query_count": 8,
+          "answerable_query_count": 7,
+          "no_result_query_count": 1,
+          "empty_query_false_positive_count": 0,
+          "relaxed_fallback_query_count": 0,
+          "latency_ms_p50": 9.695,
+          "latency_ms_p95": 12.443,
+          "latency_samples": 72
+        },
+        "queries": [
+          {
+            "id": "budget",
+            "kind": "partial filename heldout",
+            "q": "quarterly-budget",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "quarterly-budget"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 9.231,
+            "latency_ms_p95": 10.021
+          },
+          {
+            "id": "onboarding-guide",
+            "kind": "content heldout",
+            "q": "connect VPN configure multi factor",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "access-guide"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 8.543,
+            "latency_ms_p95": 11.113
+          },
+          {
+            "id": "blue-money",
+            "kind": "ambiguous screenshot heldout",
+            "q": "blue chart renewal dollars Q4",
+            "relevant_count": 1,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 10.622,
+            "latency_ms_p95": 13.586
+          },
+          {
+            "id": "northstar-folder",
+            "kind": "folder heldout",
+            "q": "rollback release readiness",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "northstar-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 8.252,
+            "latency_ms_p95": 8.808
+          },
+          {
+            "id": "parser-security",
+            "kind": "security topic heldout",
+            "q": "Java same user no sandbox",
+            "relevant_count": 1,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 10.412,
+            "latency_ms_p95": 12.17
+          },
+          {
+            "id": "indexing-quality",
+            "kind": "natural language heldout",
+            "q": "how can I recover if indexing stops partway",
+            "relevant_count": 2,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 9.642,
+            "latency_ms_p95": 11.679
+          },
+          {
+            "id": "unsupported-result",
+            "kind": "no result heldout",
+            "q": "interstellar submarine coordinates",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 11.694,
+            "latency_ms_p95": 13.1
+          },
+          {
+            "id": "recent-recallx",
+            "kind": "recent project content",
+            "q": "private alpha search quality",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "roadmap-current"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 10.774,
+            "latency_ms_p95": 11.455
+          }
+        ]
+      }
+    },
+    "keyword_relaxed_fallback_experiment": {
+      "description": "Unshipped challenger: only when strict FTS returns zero, remove a short stopword list, query OR terms, then rank only candidates matching at least two query terms in name/path/text. Not enabled in RecallX.",
+      "train": {
+        "summary": {
+          "precision_at_5": 0.2556,
+          "precision_at_10": 0.1333,
+          "recall_at_10": 0.9222,
+          "recall_at_100": 0.9222,
+          "mrr": 0.9722,
+          "ndcg_at_10": 0.9263,
+          "query_count": 20,
+          "answerable_query_count": 18,
+          "no_result_query_count": 2,
+          "empty_query_false_positive_count": 0,
+          "relaxed_fallback_query_count": 2,
+          "latency_ms_p50": 12.027,
+          "latency_ms_p95": 28.48,
+          "latency_samples": 180
+        },
+        "queries": [
+          {
+            "id": "exact-filename",
+            "kind": "exact filename",
+            "q": "customer-retention-q4.xlsx",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "churn-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.548,
+            "latency_ms_p95": 8.907
+          },
+          {
+            "id": "partial-filename",
+            "kind": "partial filename",
+            "q": "retention-plan",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "retention-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 10.577,
+            "latency_ms_p95": 12.55
+          },
+          {
+            "id": "typo",
+            "kind": "typographical error",
+            "q": "northstr retrospective",
+            "relevant_count": 1,
+            "returned_count": 2,
+            "top_file_ids": [
+              "northstar-retro",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 14.051,
+            "latency_ms_p95": 16.738
+          },
+          {
+            "id": "phrase",
+            "kind": "exact phrase",
+            "q": "\"customer onboarding program\"",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "retention-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 11.614,
+            "latency_ms_p95": 13.068
+          },
+          {
+            "id": "content",
+            "kind": "document content",
+            "q": "multi-factor authentication device policy",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "access-guide"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 9.942,
+            "latency_ms_p95": 13.924
+          },
+          {
+            "id": "natural-language",
+            "kind": "natural language",
+            "q": "which customer was thinking of leaving because setup took too long",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "interview-audio"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 32.068,
+            "latency_ms_p95": 40.827
+          },
+          {
+            "id": "date",
+            "kind": "date based",
+            "q": "",
+            "relevant_count": 4,
+            "returned_count": 6,
+            "top_file_ids": [
+              "walkthrough-video",
+              "watcher-code",
+              "sales-dashboard",
+              "northstar-retro",
+              "churn-notes",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.6,
+              "precision_at_10": 0.4,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 0.5,
+              "ndcg_at_10": 0.7486761295186739
+            },
+            "latency_ms_p50": 11.271,
+            "latency_ms_p95": 20.896
+          },
+          {
+            "id": "file-type",
+            "kind": "file type",
+            "q": "",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "presentation-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 13.038,
+            "latency_ms_p95": 15.477
+          },
+          {
+            "id": "folder",
+            "kind": "folder scoped",
+            "q": "launch retrospective",
+            "relevant_count": 2,
+            "returned_count": 2,
+            "top_file_ids": [
+              "northstar-retro",
+              "meeting-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.4,
+              "precision_at_10": 0.2,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 11.98,
+            "latency_ms_p95": 23.486
+          },
+          {
+            "id": "combined",
+            "kind": "combined content metadata",
+            "q": "customer renewal forecast",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "churn-q4"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 11.417,
+            "latency_ms_p95": 13.677
+          },
+          {
+            "id": "screenshot-ocr",
+            "kind": "screenshot OCR and color metadata",
+            "q": "revenue customer segment chart",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "sales-dashboard"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 11.567,
+            "latency_ms_p95": 12.43
+          },
+          {
+            "id": "ambiguous-memory",
+            "kind": "ambiguous remembered description",
+            "q": "purple screenshot with keyboard focus ring and search labels",
+            "relevant_count": 1,
+            "returned_count": 4,
+            "top_file_ids": [
+              "accessibility-shot",
+              "accessibility-research",
+              "cache-schema",
+              "roadmap-approved"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 18.698,
+            "latency_ms_p95": 20.374
+          },
+          {
+            "id": "versions",
+            "kind": "version specific",
+            "q": "RecallX roadmap 2025 archived semantic retrieval",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "roadmap-previous"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.188,
+            "latency_ms_p95": 11.539
+          },
+          {
+            "id": "no-result",
+            "kind": "no relevant result",
+            "q": "quasar submarine recipe",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 26.283,
+            "latency_ms_p95": 31.868
+          },
+          {
+            "id": "invoice",
+            "kind": "exact content phrase",
+            "q": "\"Payment due December 1, 2026\"",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "invoice-acme"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 12.777,
+            "latency_ms_p95": 15.242
+          },
+          {
+            "id": "onboarding-video",
+            "kind": "video timestamp transcript",
+            "q": "00:02:45 open a document preview",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "walkthrough-video"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 12.573,
+            "latency_ms_p95": 14.037
+          },
+          {
+            "id": "code-search",
+            "kind": "code content",
+            "q": "debounce locked files permission errors",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "watcher-code"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 12.11,
+            "latency_ms_p95": 12.758
+          },
+          {
+            "id": "accessibility",
+            "kind": "natural language design topic",
+            "q": "keyboard focus contrast screen reader accessibility",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "accessibility-research"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 11.626,
+            "latency_ms_p95": 12.833
+          },
+          {
+            "id": "old-tax",
+            "kind": "no relevant result",
+            "q": "tax checklist salary donation receipts",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 23.551,
+            "latency_ms_p95": 28.48
+          },
+          {
+            "id": "combined-type-date",
+            "kind": "combined date and type",
+            "q": "",
+            "relevant_count": 5,
+            "returned_count": 5,
+            "top_file_ids": [
+              "roadmap-current",
+              "indexing-milestone",
+              "accessibility-research",
+              "pdf-preview",
+              "invoice-acme"
+            ],
+            "metrics": {
+              "precision_at_5": 0.6,
+              "precision_at_10": 0.3,
+              "recall_at_10": 0.6,
+              "recall_at_100": 0.6,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6992148198508501
+            },
+            "latency_ms_p50": 7.302,
+            "latency_ms_p95": 9.335
+          }
+        ]
+      },
+      "heldout": {
+        "summary": {
+          "precision_at_5": 0.2,
+          "precision_at_10": 0.1,
+          "recall_at_10": 0.8571,
+          "recall_at_100": 0.8571,
+          "mrr": 1.0,
+          "ndcg_at_10": 0.8895,
+          "query_count": 8,
+          "answerable_query_count": 7,
+          "no_result_query_count": 1,
+          "empty_query_false_positive_count": 0,
+          "relaxed_fallback_query_count": 3,
+          "latency_ms_p50": 12.872,
+          "latency_ms_p95": 26.236,
+          "latency_samples": 72
+        },
+        "queries": [
+          {
+            "id": "budget",
+            "kind": "partial filename heldout",
+            "q": "quarterly-budget",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "quarterly-budget"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.33,
+            "latency_ms_p95": 9.485
+          },
+          {
+            "id": "onboarding-guide",
+            "kind": "content heldout",
+            "q": "connect VPN configure multi factor",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "access-guide"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.107,
+            "latency_ms_p95": 10.03
+          },
+          {
+            "id": "blue-money",
+            "kind": "ambiguous screenshot heldout",
+            "q": "blue chart renewal dollars Q4",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "sales-dashboard"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 21.305,
+            "latency_ms_p95": 27.002
+          },
+          {
+            "id": "northstar-folder",
+            "kind": "folder heldout",
+            "q": "rollback release readiness",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "northstar-plan"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 7.174,
+            "latency_ms_p95": 9.9
+          },
+          {
+            "id": "parser-security",
+            "kind": "security topic heldout",
+            "q": "Java same user no sandbox",
+            "relevant_count": 1,
+            "returned_count": 1,
+            "top_file_ids": [
+              "tika-review"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 1.0,
+              "recall_at_100": 1.0,
+              "mrr": 1.0,
+              "ndcg_at_10": 1.0
+            },
+            "latency_ms_p50": 17.418,
+            "latency_ms_p95": 21.47
+          },
+          {
+            "id": "indexing-quality",
+            "kind": "natural language heldout",
+            "q": "how can I recover if indexing stops partway",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "scanner-notes"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 24.34,
+            "latency_ms_p95": 26.425
+          },
+          {
+            "id": "unsupported-result",
+            "kind": "no result heldout",
+            "q": "interstellar submarine coordinates",
+            "relevant_count": 0,
+            "returned_count": 0,
+            "top_file_ids": [],
+            "metrics": {
+              "precision_at_5": 0.0,
+              "precision_at_10": 0.0,
+              "recall_at_10": 0.0,
+              "recall_at_100": 0.0,
+              "mrr": 0.0,
+              "ndcg_at_10": 0.0
+            },
+            "latency_ms_p50": 23.682,
+            "latency_ms_p95": 27.268
+          },
+          {
+            "id": "recent-recallx",
+            "kind": "recent project content",
+            "q": "private alpha search quality",
+            "relevant_count": 2,
+            "returned_count": 1,
+            "top_file_ids": [
+              "roadmap-current"
+            ],
+            "metrics": {
+              "precision_at_5": 0.2,
+              "precision_at_10": 0.1,
+              "recall_at_10": 0.5,
+              "recall_at_100": 0.5,
+              "mrr": 1.0,
+              "ndcg_at_10": 0.6131471927654584
+            },
+            "latency_ms_p50": 11.657,
+            "latency_ms_p95": 12.872
+          }
+        ]
+      }
+    },
+    "semantic": {
+      "status": "not run: no approved semantic model/index in disposable evaluation database; no download attempted"
+    },
+    "hybrid": {
+      "status": "not run: semantic model/index unavailable; no download attempted"
+    }
+  },
+  "metric_definitions": {
+    "precision_at_k": "Relevant documents in first k divided by k (short lists are zero-padded).",
+    "recall_at_k": "Relevant documents in first k divided by all labeled relevant documents for that query.",
+    "mrr": "Reciprocal rank of the first relevant result; zero if none is returned.",
+    "ndcg_at_10": "Binary relevance gain, logarithmic discount, normalized by the ideal top 10.",
+    "aggregate": "Unweighted mean over answerable queries; no-result queries are separately counted as false positives.",
+    "latency": "Uncached request durations including query parsing, SQLite FTS execution, row conversion and relevance explanation generation; percentiles use nearest-rank."
+  }
+}
