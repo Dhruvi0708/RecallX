@@ -6,6 +6,15 @@
 
 RecallX is an open-source Windows desktop app that indexes folders you choose. Search filenames, document text, and screenshot OCR from one place, preview the result, or bring up Quick Recall over another app. The index lives on your computer and core search works without an account or cloud service.
 
+## Narrated demos
+
+See RecallX **0.1.0 beta candidate** in action with English narration, on-screen captions, and the fictional Northstar Studio library.
+
+<a href="https://cdn.jsdelivr.net/gh/Dhruvi0708/RecallX@main/docs/demo/RecallX-Product-Demo-Narrated.mp4"><img src="docs/demo/RecallX-Demo-Thumbnail.png" alt="Play the narrated RecallX product demo" width="720" /></a>
+
+- [Play the product demo](https://cdn.jsdelivr.net/gh/Dhruvi0708/RecallX@main/docs/demo/RecallX-Product-Demo-Narrated.mp4) · 1:20 · 1080p landscape · [MP4 on GitHub](docs/demo/RecallX-Product-Demo-Narrated.mp4)
+- [Play the social demo](https://cdn.jsdelivr.net/gh/Dhruvi0708/RecallX@main/docs/demo/RecallX-Social-Demo-Narrated.mp4) · 0:40 · 1080p portrait · [MP4 on GitHub](docs/demo/RecallX-Social-Demo-Narrated.mp4)
+
 ## Download for Windows
 
 The current **0.1.0 Windows 11 x64** installer is a private beta candidate. The verified installer is **252,825,837 bytes (241.1 MiB)**. Obtain `RecallX-0.1.0-Windows-x64.exe` and its matching `SHA256SUMS.txt` from the maintainer. Public distribution is pending the [release gates](docs/RELEASE_READINESS.md).
