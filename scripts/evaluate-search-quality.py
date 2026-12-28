@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import math
 import os
+import shutil
 import statistics
 import sys
 import tempfile
@@ -98,8 +100,10 @@ def _index_fixture(storage: Any, data: dict[str, Any], temp: Path) -> dict[str, 
     return {"folder_ids": folder_paths, "file_ids": file_id_by_doc}
 
 
-def _evaluate(storage: Any, data: dict[str, Any], split: str, ids: dict[str, Any], relaxed_fallback: bool = False) -> dict[str, Any]:
+def _evaluate(storage: Any, data: dict[str, Any], split: str, ids: dict[str, Any], relaxed_fallback: bool = False, retriever: Any = None) -> dict[str, Any]:
     included = [query for query in data["queries"] if query["split"] == split]
+    if retriever is not None:
+        included = [query for query in included if query["q"].strip()]
     answerable = [query for query in included if query["relevant"]]
     no_result = [query for query in included if not query["relevant"]]
     per_query: list[dict[str, Any]] = []
@@ -124,7 +128,10 @@ def _evaluate(storage: Any, data: dict[str, Any], split: str, ids: dict[str, Any
         ranked: list[str] = []
         for _ in range(9):
             started = time.perf_counter_ns()
-            results = storage._search_files_uncached(query_text, allow_relaxed_fallback=relaxed_fallback, **kwargs)
+            if retriever is None:
+                results = storage._search_files_uncached(query_text, allow_relaxed_fallback=relaxed_fallback, **kwargs)
+            else:
+                results = retriever(query_text, **{key: value for key, value in kwargs.items() if key != "limit"}, file_ids=None)
             used_fallback = any(bool(row.get("relaxed_match")) for row in results)
             elapsed = (time.perf_counter_ns() - started) / 1_000_000
             samples.append(elapsed)
@@ -162,6 +169,7 @@ def _evaluate(storage: Any, data: dict[str, Any], split: str, ids: dict[str, Any
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--cached-semantic-model", type=Path, help="Copy an existing semantic-model cache into the disposable fixture and run semantic and hybrid search offline.")
     args = parser.parse_args()
     data = _load_dataset()
     with tempfile.TemporaryDirectory(prefix="recallx-alpha-search-eval-") as scratch:
@@ -203,6 +211,43 @@ def main() -> int:
                 "latency": "Uncached request durations including query parsing, SQLite FTS execution, row conversion and relevance explanation generation; percentiles use nearest-rank.",
             },
         }
+        if args.cached_semantic_model:
+            from fastapi import BackgroundTasks
+            from recallx_api import embeddings
+            from recallx_api import main as api
+
+            source = args.cached_semantic_model.resolve(strict=True)
+            if not source.is_dir():
+                parser.error("--cached-semantic-model must point to an existing cache directory")
+            shutil.copytree(source, embeddings.model_cache_path(), ignore=shutil.ignore_patterns(".locks"))
+            embeddings.configure_runtime(offline_mode=True)
+            from benchmark_library import RssSampler
+
+            rss = RssSampler()
+            rss.start()
+            started = time.perf_counter()
+            tasks = BackgroundTasks()
+            job_id = api.start_semantic_index(tasks)["job_id"]
+            try:
+                asyncio.run(tasks())
+                index = api.get_semantic_index_job(job_id)
+                if index["status"] != "complete":
+                    raise RuntimeError(f"Offline semantic indexing failed: {index}")
+                results["semantic_fixture"] = {
+                    "model": embeddings.MODEL_NAME,
+                    "offline": True,
+                    "indexed_files": index["indexed_files"],
+                    "passages": index["passage_count"],
+                    "index_seconds": round(time.perf_counter() - started, 3),
+                }
+                for name, retriever in (("semantic", api.search_semantically), ("hybrid", api.search_hybrid)):
+                    results["methods"][name] = {
+                        "description": "Local model and production search handler. Filter-only queries are excluded because this route requires query text.",
+                        **{split: _evaluate(storage, data, split, ids, retriever=retriever) for split in ("train", "heldout")},
+                    }
+            finally:
+                peak = rss.stop()
+            results["semantic_fixture"]["peak_process_rss_bytes"] = peak
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(results, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(json.dumps({"output": str(args.output), "documents": results["fixture_documents"],

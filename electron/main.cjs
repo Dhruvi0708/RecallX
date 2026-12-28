@@ -8,6 +8,10 @@ const { recallxDataDirectory } = require('./app-data.cjs')
 const { canOpenIndexedFile } = require('./file-policy.cjs')
 const { DEFAULT_QUICK_RECALL_SHORTCUT, isValidShortcut, registerQuickRecallShortcut } = require('./shortcut-policy.cjs')
 
+if (process.argv.includes('--smoke-test') && process.env.RECALLX_SMOKE_PROFILE) {
+  app.setPath('userData', path.resolve(process.env.RECALLX_SMOKE_PROFILE))
+}
+
 const requestedApiPort = Number(process.env.RECALLX_API_PORT)
 let apiPort = Number.isInteger(requestedApiPort) && requestedApiPort >= 1024 && requestedApiPort <= 65535 ? requestedApiPort : 8765
 let apiUrl = `http://127.0.0.1:${apiPort}`
@@ -1101,7 +1105,43 @@ app.whenReady().then(async () => {
         writeSmokeLog(`API OK ${diagnostics.api_version}`)
         console.log(`RecallX packaged startup passed (${diagnostics.api_version}).`)
         const smokeWindow = createWindow({ show: false })
-        smokeWindow.webContents.once('did-finish-load', () => { writeSmokeLog('UI OK'); app.quit() })
+        smokeWindow.webContents.once('did-finish-load', async () => {
+          try {
+            const version = await smokeWindow.webContents.executeJavaScript(`(async () => {
+              const waitFor = async (find, label) => {
+                const deadline = Date.now() + 8000
+                while (Date.now() < deadline) {
+                  const result = find()
+                  if (result) return result
+                  await new Promise(resolve => setTimeout(resolve, 50))
+                }
+                throw new Error('Missing ' + label)
+              }
+              const button = (scope, label) =>
+                [...document.querySelectorAll(scope + ' button')].find(item => item.textContent.trim() === label)
+              const skip = await waitFor(() => document.querySelector('.onboarding-skip'), 'onboarding')
+              skip.click()
+              const preferences = await waitFor(() => button('.topbar', 'Preferences'), 'Preferences')
+              preferences.focus()
+              preferences.click()
+              const version = await window.recallx.getAppVersion()
+              await waitFor(() => document.querySelector('dialog[open] .preferences-about')?.textContent.includes('v' + version), 'About version')
+              document.querySelector('dialog[open] [aria-label="Close preferences"]').click()
+              await waitFor(() => document.activeElement === preferences, 'restored Preferences focus')
+              document.querySelector('[aria-label="Discover memories"]').click()
+              const versions = await waitFor(() => button('.discover-tabs', 'Versions'), 'Versions tab')
+              versions.click()
+              await waitFor(() => document.querySelector('.discover-panel h2')?.textContent === 'Document Versions', 'Versions view')
+              return version
+            })()`)
+            if (version !== app.getVersion()) throw new Error('The About version differs from the packaged product version.')
+            writeSmokeLog(`UI OK ${version} (onboarding, About, focus, Versions)`)
+            app.quit()
+          } catch (error) {
+            writeSmokeLog(`FAIL renderer workflow: ${error.message}`)
+            app.exit(1)
+          }
+        })
         smokeWindow.webContents.once('did-fail-load', (_event, code, description) => {
           writeSmokeLog(`FAIL UI ${code}: ${description}`)
           console.error(`RecallX packaged UI failed to load (${code}): ${description}`)

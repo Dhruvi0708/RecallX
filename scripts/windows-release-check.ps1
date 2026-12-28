@@ -6,7 +6,8 @@ param(
   [string]$OllamaModel,
   [string]$Audio,
   [string]$Reference,
-  [Nullable[double]]$ExpectedFirstStart
+  [Nullable[double]]$ExpectedFirstStart,
+  [string]$InstallerPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,7 +83,10 @@ try {
     'package' { Invoke-Checked 'Windows x64 installer and packaged smoke test' { npm run package:win } }
     'transcription-package' { Invoke-Checked 'Windows x64 installer with optional transcription runtime' { npm run package:win:transcription } }
     'install-cycle' {
-      $installer = Join-Path $repositoryRoot 'release/RecallX-0.1.0-Windows-x64.exe'
+      $version = (Get-Content -LiteralPath (Join-Path $repositoryRoot 'package.json') -Raw | ConvertFrom-Json).version
+      $installer = if ($InstallerPath) { (Resolve-Path -LiteralPath $InstallerPath).Path } else {
+        Join-Path $repositoryRoot "release/RecallX-${version}-Windows-x64.exe"
+      }
       if (-not (Test-Path $installer -PathType Leaf)) { throw 'Build the standard Windows installer first with -Task package.' }
       $cycleRoot = Join-Path ([IO.Path]::GetFullPath([IO.Path]::GetTempPath())) ('recallx-install-cycle-' + [guid]::NewGuid().ToString('N'))
       if ($cycleRoot -match '\s') { throw 'The temporary path contains spaces, which prevents safe NSIS /D parsing. Set TEMP to a private path without spaces and retry.' }

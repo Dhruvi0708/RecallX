@@ -27,10 +27,14 @@ async function runSmokeTest() {
     : temporaryDirectory
   fs.mkdirSync(dataDirectory, { recursive: true })
   const smokeLog = path.join(temporaryDirectory, 'smoke.log')
+  const profile = path.join(temporaryDirectory, 'renderer-profile')
+  fs.mkdirSync(profile)
   const port = await choosePort()
   const args = process.platform === 'linux' ? ['-a', executable, '--smoke-test', '--enable-logging=stderr'] : ['--smoke-test', '--enable-logging=stderr']
   const command = process.platform === 'linux' ? 'xvfb-run' : executable
-  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 180000, env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: 'true', RECALLX_DATA_DIR: dataDirectory, RECALLX_API_PORT: String(port), RECALLX_SMOKE_LOG: smokeLog } })
+  const started = performance.now()
+  const result = spawnSync(command, args, { cwd: root, encoding: 'utf8', timeout: 180000, env: { ...process.env, RECALLX_DATA_DIR: dataDirectory, RECALLX_API_PORT: String(port), RECALLX_SMOKE_LOG: smokeLog, RECALLX_SMOKE_PROFILE: profile } })
+  const elapsed = (performance.now() - started) / 1000
   const log = fs.existsSync(smokeLog) ? fs.readFileSync(smokeLog, 'utf8') : ''
   const failed = Boolean(result.error) || result.status !== 0 || !log.includes('API OK') || !log.includes('UI OK')
   const resolvedTemporary = fs.realpathSync(temporaryDirectory)
@@ -40,7 +44,7 @@ async function runSmokeTest() {
     throw new Error(`Packaged startup check failed (${result.error?.message || result.status}; signal=${result.signal || 'none'}).\n${log || 'No main-process smoke log was created; Electron exited before loading electron/main.cjs.'}\n${result.stdout || ''}\n${result.stderr || ''}`)
   }
   fs.rmSync(temporaryDirectory, { recursive: true, force: true })
-  process.stdout.write(`${log}Packaged startup passed.\n`)
+  process.stdout.write(`${log}Packaged launch, renderer checks and exit passed in ${elapsed.toFixed(2)} s.\n`)
 }
 
 function choosePort() {
