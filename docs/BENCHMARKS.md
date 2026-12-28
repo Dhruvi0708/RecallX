@@ -1,5 +1,22 @@
 # Local search benchmark
 
+## Windows 0.1.0 candidate relevance run
+
+Run `backend/.venv/Scripts/python.exe scripts/evaluate-search-quality.py --output docs/benchmarks/alpha-search-release-candidate.json` from the root. The disposable SQLite database uses 30 synthetic records and 28 author-labeled queries, with eight held out and nine timed samples per query. See the [fixture](benchmarks/alpha-search-evaluation.json) and [raw candidate run](benchmarks/alpha-search-release-candidate.json).
+
+| Held out | P@5 | P@10 | Recall@10 | MRR | nDCG@10 | Median / p95 |
+|---|---:|---:|---:|---:|---:|---:|
+| Keyword baseline | .1143 | .0571 | .5000 | .5714 | .5162 | 33.4 / 47.0 ms |
+| Keyword with bounded fallback | .2000 | .1000 | .8571 | 1.0000 | .8895 | 22.3 / 36.6 ms |
+
+Precision uses fixed slots (five or ten). Relevance metrics use the seven answerable held-out queries. Both paths returned zero false positives across all three no-result queries. Model-based search was not measured. Timing is uncached and machine-specific. Use the earlier larger SQLite and filesystem workloads below for scale context.
+
+To evaluate with an existing BGE model cache, supply `--cached-semantic-model <cache-directory>` and a separate `--output` path. The runner copies the existing cache, sets offline mode, runs the production index job and calls the semantic and hybrid handlers. Both routes require query text, so they exclude filter-only cases. On the same eight held-out queries, both reached P@5 .2571, P@10 .1286, recall@10 1.0000, MRR 1.0000 and nDCG@10 .9885. Both returned results for the one held-out query without a relevant file. Median/p95 was 47.2/81.3 ms for semantic and 48.6/75.9 ms for hybrid. The model indexed 30 passages in 3.923 s with 261.4 MiB sampled peak process RSS across indexing and retrieval. See the [offline model run](benchmarks/semantic-search-release-candidate.json).
+
+The [candidate scale run](benchmarks/library-release-candidate.json) used `backend/.venv/Scripts/python.exe backend/benchmark_library.py --counts 1000 10000 100000 --scan-counts 1000 --output docs/benchmarks/library-release-candidate.json` with packaging and tests running concurrently. The 100,000-row index returned 100 results in 1,065.8 ms uncached and 34.5 ms cached, with 62.4 MiB peak process RSS. The 1,000-file scan took 47.9 s at 20.9 files/s. The unchanged rescan took 9.4 s with zero extraction calls. Compare runs on an idle machine before attributing timing differences to a code change.
+
+The [Ollama candidate run](benchmarks/ollama-release-candidate.json) used the production streaming endpoint with an installed `qwen2.5:1.5b-instruct` model and fictional files. To reproduce the user-visible checks, index two plain-text files named `northstar-launch-plan.md` and `northstar-release-notes.md`. Include “Launch checkpoint: Friday” in the plan and mention Northstar onboarding in both. Save the two files into a project, and create an empty project in a separate isolated test profile if verifying API scoping. In Search, ask the folder-scoped question “What is the launch checkpoint in the Northstar Launch Plan? Cite the document.” Then select the saved project and ask “Northstar onboarding.” Check that citations open the intended source and that an empty project never broadens to the full library. For model availability and an inference smoke without app fixtures, run `powershell.exe -NoProfile -File scripts/windows-release-check.ps1 -Task models -OllamaModel 'qwen2.5:1.5b-instruct'`.
+
 Synthetic, text-only SQLite/FTS library benchmark. It excludes OCR and semantic-model inference. Run from the repository root with `backend/.venv/Scripts/python.exe backend/benchmark_library.py --counts 10000 100000 --output docs/benchmarks/current.json` on Windows, or `backend/.venv/bin/python backend/benchmark_library.py --counts 10000 100000` on macOS/Linux.
 
 The committed sample at [`benchmarks/2026-12-03-local.json`](benchmarks/2026-12-03-local.json) was collected on Windows 11 with Python 3.13.9 and 12 reported logical CPUs. It measured the initial FTS search at about 0.073 seconds for 10,000 indexed synthetic files and 0.86 seconds for 100,000. Staging and commit are reported separately. These numbers describe one development machine and are not service-level guarantees.

@@ -24,6 +24,12 @@ Percentages are **not yet reported**: the project did not have a feature-level a
 
 ## Verification ledger
 
+### Windows 0.1.0 candidate
+
+- A late or missing discovery response can no longer crash the Versions screen. Navigation binds results to the requesting tab. The empty dashboard timeline action opens Timeline, and Preferences uses a native modal with Escape and focus restoration.
+- The keyword ranking benchmark reproduced earlier results. The existing BGE model indexed all 30 passages in an offline fixture. Semantic and hybrid both retrieved all relevant held-out files in the top ten, with a false positive on the no-result query. See [actual measurements](BENCHMARKS.md).
+- The [release decision](RELEASE_READINESS.md) tracks portfolio and controlled beta readiness separately from stable Windows distribution. Use the [tester checklist](PRIVATE_BETA_GUIDE.md) for the 15 feature areas.
+
 ### Alpha quality continuation — 2026-12-13
 
 | Check | Result | Evidence / scope |

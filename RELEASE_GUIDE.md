@@ -4,7 +4,7 @@ The repository has native packaging workflows for Windows x64/ARM64, Linux x64, 
 
 ## Prepare a release
 
-1. Update `version` in `package.json` and document user-visible changes in `CHANGELOG.md`.
+1. Confirm the approved product version in `package.json` and document user-visible changes in `CHANGELOG.md`.
 2. Review the diff and run the local build and backend tests.
 3. Run the release-candidate workflow with a tag exactly matching the package version, such as `v0.1.0` (or push that tag only when its Actions run should build candidates). The workflow uploads candidates to Actions artifacts and does not publish them.
 4. Review every platform artifact and checksum from the Actions run before manually creating any public release.
@@ -28,3 +28,11 @@ Build on the matching native OS/architecture. The commands validate the host, co
 - macOS native architecture: `npm run package:mac`
 
 Artifacts are written under `release/` and are ignored by Git.
+
+## GitHub handoff
+
+Suggested description: Local-first Windows desktop search with incremental indexing, Quick Recall, document previews, and optional on-device AI.
+
+Suggested topics: `desktop-search`, `local-first`, `electron`, `react`, `fastapi`, `sqlite-fts5`, `windows`, `semantic-search`.
+
+With maintainer approval, push the reviewed candidate with `git push origin main`. Updates under `docs/` also trigger the repository's GitHub Pages workflow. Create and push `v0.1.0` only after a GO decision and explicit release authorization. Have the installer, checksum manifest, license inventory and changelog ready before creating the release. After publishing, verify that the displayed version matches About and that a fresh download hashes to the published SHA-256. Update the README with the verified installer link.

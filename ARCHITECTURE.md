@@ -19,7 +19,7 @@ React renderer (sandboxed) ── narrow preload IPC ── Electron main proces
 - The Electron main process owns native folder selection, path resolution, operating-system file actions, the tray, and the random API token.
 - The API indexes metadata and extracted text for user-selected folders. SQLite stores the index under the current OS user's application-data directory.
 - FTS5 powers keyword search. Optional embeddings and OCR run locally. Ollama is an optional separate local process for grounded file answers.
-- Search feedback, saved collections, annotations, and observed activity are stored in the local database. Ask Your Files conversation history is stored in the renderer's local storage until cleared.
+- Search feedback, saved collections, curated projects, annotations, and observed activity are stored in the local database. Ask Your Files conversation history is stored in the renderer's local storage until cleared.
 
 ## Trust boundaries
 
@@ -30,4 +30,4 @@ React renderer (sandboxed) ── narrow preload IPC ── Electron main proces
 
 ## Extension points
 
-RecallX does not load third-party plugins yet. See [`plugins/README.md`](plugins/README.md) for the proposed manifest, permissions, isolation boundary, and contribution path. Until a reviewed plugin host exists, parsers and search integrations belong in the core repository.
+RecallX supports declarative local plugin manifests with a restricted action set. The plugin host does not execute arbitrary plugin code. See the [plugin guide](plugins/README.md) for the manifest and permissions.

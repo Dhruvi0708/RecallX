@@ -10,7 +10,7 @@ This guide is for a private, local-only evaluation. Use synthetic or disposable 
 4. Start RecallX from the Start menu. Confirm the service indicator becomes ready. Add one disposable test folder and wait for indexing to complete.
 5. The current tested configuration is Windows 11 x64. Other Windows editions and ARM64 packages have not passed this private-alpha acceptance workflow. Keep at least 1 GB free for the base app/index, plus space for your indexed content and any optional AI models.
 
-Current local verification artifact: product/installer version `0.1.0`, `release/RecallX-0.1.0-Windows-x64.exe`, SHA-256 `d1842b0f089ca94d5a4b624d97ec3db2aa197de7cdef8f81f2de12f2ea4dff11`. Use the matching local `release/SHA256SUMS.txt`; do not rely on this embedded value if the installer is rebuilt.
+The current product/installer version is `0.1.0`. The maintainer's verified candidate and its matching checksum manifest are in `release/candidate/`. Regular local builds write to `release/`. Get both files from the same build.
 
 ## Test record
 
@@ -179,6 +179,8 @@ For each feature, write the observed result and mark exactly one of Pass, Fail, 
 
 ## Cross-feature acceptance
 
+For the final Windows gate, use a standard account on a second Windows 11 x64 device. Prepare a disposable folder with two identical files, a legacy Office sample, and a short text file with a unique search phrase. Install the candidate, check About, then run the 15-feature checklist above. Include the native shortcut from another application, Narrator, smaller windows, both themes, restart, offline search, backup/restore, and Recycle Bin restore. Run the [upgrade and uninstall steps](WINDOWS_MANUAL_TEST_GUIDE.md#clean-install-upgrade-and-uninstall) with a previous installer if you have one and record its version. Tests that require optional components should use already installed weights or be recorded as pending until the download is approved.
+
 - [ ] Offline operation: disconnect the network after setup. Confirm file indexing, keyword search, previews, and restart work. Optional models must already be present; no automatic download should occur.
 - [ ] Restart persistence: close and reopen RecallX after indexing, saved projects, preferences, and history changes.
 - [ ] Error recovery: try one corrupt/locked copy and one temporarily inaccessible folder; verify the app shows an error and remains usable.
@@ -205,7 +207,7 @@ RecallX indexes only folders you add. The index and optional local model files s
 - Only Windows 11 x64 installer lifecycle was verified. Old-version upgrade, target-laptop feature workflows, screen-reader/accessibility checks, and clean-machine compatibility remain pending.
 - Local model inference, latency, resource use, timestamp alignment, Ask Your Files grounding and cancellation have not been fully accepted with real models.
 - Tika is disabled by default but unsandboxed when enabled. Public release should continue to be considered blocked until its trust policy and isolation risk are reviewed.
-- Full npm audit currently reports 11 moderate and 1 high development/build-tool findings; the production npm audit and audited Python requirements are clean. See `docs/RELEASE_READINESS.md` for reachability notes and links.
+- The candidate's npm production audit returned zero findings. The full npm audit reported seven moderate and one high build-tool findings, and Python audits flagged Pillow. See the [release readiness report](RELEASE_READINESS.md) for scope and release impact.
 
 ## Troubleshooting
 

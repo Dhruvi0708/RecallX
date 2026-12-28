@@ -1,10 +1,45 @@
 # RecallX release readiness
 
-Audit date: 2026-12-13. This is a repository and local-environment review, not a claim that RecallX is production ready. The prior installer and packaged-startup blockers have since been retested successfully outside the managed execution sandbox. No public release was published. Criteria without required target-device, accessibility, real-model, or security evidence remain open.
+This report records the Windows 0.1.0 private beta candidate and the preceding alpha evidence. Criteria without target-device, accessibility, model, or security evidence remain open.
 
-## Decision
+## Windows 0.1.0 candidate decisions
 
-**NO-GO for public Windows release.** The standard x64 installer, packaged startup, API/UI smoke, same-version repair/relaunch, and uninstall/data-retention cycle now pass on this Windows host. A clean standard-user device workflow, accessibility, real local-model quality, old-version upgrade, signing, and Tika's unsandboxed same-user trust boundary remain open. A fresh npm audit found 11 moderate and 1 high vulnerability in development/build tooling; the production npm dependency audit returned zero. Both Python requirement sets were clean at the previous audit. Do not describe the product as fully verified or secure against hostile documents.
+| Audience | Decision | Evidence |
+|---|---|---|
+| Resume and portfolio | GO | The local architecture, test suite and reproducible search evaluation are ready to discuss. Describe the installer as a private beta candidate. |
+| Private beta | GO for controlled testing | Use the local unsigned Windows 11 x64 candidate and disposable files. Use the acceptance guide to report outcomes. |
+| Public stable release | NO-GO | Clean Windows acceptance, older-version upgrade evidence and dependency risk disposition are outstanding. |
+
+| Classification | Current issue |
+|---|---|
+| Release blocker | Run the core workflows on a second Windows 11 x64 device using a standard account, including Recycle Bin and restore, native shortcut and accessibility. |
+| Release blocker | Verify an actual prior-version upgrade and index migration with a prior installer or an authentic historical user-data fixture. Same-version repair is covered separately. |
+| Release blocker | Resolve or explicitly accept the Python Pillow advisory and remaining Electron packaging advisories before public distribution. |
+| Non-blocking limitation | The candidate is unsigned. Disclose the publisher warning and publish the matching SHA-256 with any authorized artifact. |
+| Experimental feature restriction | Semantic/hybrid retrieval passed in a small offline BGE fixture. CLIP and faster-whisper still need real-model checks, and local answers still need wider acceptance. The base installer omits the faster-whisper runtime. |
+| Experimental feature restriction | Keep Tika off for the initial stable distribution until isolation and supported-Java extraction are verified. Continue indexing legacy Office filenames and metadata. |
+| Deferred improvement | Validate performance on representative real libraries and on additional operating systems and architectures. |
+
+The [Windows acceptance guide](WINDOWS_MANUAL_TEST_GUIDE.md) and [private beta guide](PRIVATE_BETA_GUIDE.md) contain the tester steps and failure reporting template. Use one clean Windows 11 x64 account with disposable files and complete the checklist. Supply a previous-version installer or historical test database if one exists. Optional AI and Tika tests require approved local components or explicit download consent.
+
+### Candidate audit refresh
+
+- The final Windows 11 x64 artifact is `release/candidate/RecallX-0.1.0-Windows-x64.exe`, 252,825,837 bytes. SHA-256 is `a78bbdda592aa05664b78b6af740f93930a77ccfa17e008ae9cc1e95141416ea`. The unsigned installer, checksum manifest, release metadata and bundled About screen use version `0.1.0`. The API reports `0.3.0` internally. The license inventory covers 561 dependency entries and 255 distinct license texts with zero metadata review gaps.
+- `npm run package:win` passed on the development host. The final renderer was then rebuilt and packaged against the just-verified Python bundle in `release/candidate/` so the final discovery change received its own smoke and lifecycle checks. That exact installer passed temporary per-user install, bundled API and renderer launch, same-version repair and relaunch, and uninstall with a separate user-data marker preserved. Smoke launch through renderer checks and exit took 2.20 s unpacked and 5.00 s at installed first launch. A second unpacked smoke passed with Node and Python absent from the app's PATH.
+
+- The packaged renderer smoke now exercises onboarding, About version display, Preferences focus restoration and Versions navigation. The existing automated baseline is 120 passing backend tests, 11 passing Electron/renderer tests and one Windows symlink privilege skip.
+- The refreshed [labeled search run](benchmarks/alpha-search-release-candidate.json) reproduced the same ranking metrics for both keyword methods. The production fallback reached held-out recall@10 0.8571 and nDCG@10 0.8895, with median and p95 of 22.3 ms and 36.6 ms for this synthetic set.
+- Actual offline embedding and retrieval passed with the existing BGE model. The [run](benchmarks/semantic-search-release-candidate.json) measured 3.923 s to index 30 passages and 261.4 MiB peak process RSS. Semantic and hybrid reached recall@10 1.0000 and nDCG@10 .9885 on the seven answerable held-out queries and both returned results for the one labeled no-result query.
+- The installed `qwen2.5:1.5b-instruct` model streamed a correct Friday checkpoint answer with the matching fictional launch plan as its citation. It also returned two appropriate citations for a short saved-project query. The longer comparison returned insufficient evidence, and the empty-project scope returned no sources. The [actual stream results](benchmarks/ollama-release-candidate.json) record 1.477 s to first answer text and 1.932 s total for the warm folder-scoped query. Ollama reported 1.27 GiB allocated for the loaded model. The real UI also passed cancellation without saving, conversation persistence across renderer reload, and confirmed deletion across reload. Broader citation navigation, comparison quality and injection resistance still need acceptance.
+- Captured the 11 README screens from the actual Electron renderer using disposable files. The walkthrough checked authenticated indexing, watcher updates, keyword search, file preview and discovery navigation. An unauthenticated folder-list request returned HTTP 401. The accessibility spot check passed light/dark, a 900×700 viewport, reduced-motion detection, the Preferences accessibility tree name, Tab containment, Escape and focus restoration. Source Electron mounted onboarding in 2.35 s in the capture run. Whole-app startup peak memory, screen-reader use, and a clean device remain open. Quick Recall was opened through the normal window creation path for the screenshot. Native global shortcut ownership remains a separate test.
+- The build and optional transcription requirements scan flagged Pillow 13.0.0 ([Pillow advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-rr9w-vmjp-9cg9)). Pillow is bundled through RapidOCR and FastEmbed. The advisory affects integer division/modulo in ImageMath. RecallX's own application code has no ImageMath call. The scan offered no fixed version and transitive reachability remains unverified.
+- The npm production audit returned zero findings. Updating Axios from 1.21.1 to 1.23.0 within wait-on's existing semver range reduced the full audit from eight moderate and one high affected packages to seven moderate and one high. The remaining paths include semver pinned to the 7.7 range by Electron Builder, minimatch through Electron Builder and its universal packaging utility, and tar through Electron Builder and node-gyp. Patched minimatch and tar require a new major, and the compatible Electron Builder release supplies neither. Keep build inputs trusted and resolve or explicitly accept the residual risks before release. See [Axios](https://github.com/advisories/GHSA-26pv-57r2-4g6r), [semver](https://github.com/advisories/GHSA-rfgr-cjwv-66j6), [minimatch](https://github.com/advisories/GHSA-g3hv-75wg-m249) and [tar](https://github.com/advisories/GHSA-7c32-79xj-j3jp).
+- The [Apache Tika security model](https://tika.apache.org/security-model.html) calls for isolating parsers for untrusted inputs. The prior Java 25 smoke established runtime detection only. Tika remains disabled by default and requires a separate consent flow.
+- The authenticated API walkthrough also verified history deletion, backup, index reset, restoration of search and project membership, and persistence across local API restart. The original fictional file was unchanged. No prior product version is present in package history, and the configured GitHub repository had no tags at the preflight check. A historical upgrade remains unverified.
+
+## Previous release checks
+
+The earlier alpha evidence below is retained for comparison with the candidate audit above.
 
 ## Alpha quality continuation — 2026-12-13
 
@@ -41,7 +76,7 @@ Status names follow the completion tracker. “Implemented — manual verificati
 | 1 | Automatic File Indexing | Implemented — manual verification pending | Backend scanner/watcher suite covers core create/change/delete/move, ignore, partial access, restart and retry behavior. Verify network/removable volumes, permissions, locked files, packaged restart and resource use on Windows. |
 | 2 | Quick Recall | Implemented — manual verification pending | Shortcut policy and keyword-first/semantic fallback tests pass. Verify real global shortcut conflicts, keyboard focus, window lifecycle, multi-monitor behavior, preview and Explorer actions. |
 | 3 | Advanced Search | Implemented — manual verification pending | Query/filter/ranking/cache tests pass. The 2026-12-13 synthetic labeled evaluation is recorded below. Earlier 100k benchmark's 2.3% recall@100 is only its 100-return cap divided by 4,348 known relevant files, not a quality ranking measurement. UI combinations, persisted feedback and real-library relevance remain open. |
-| 4 | Memory Search | Partially implemented | Keyword and optional semantic paths, type interpretation and filters exist. Vague-query quality, uncertainty reporting and representative labeled query evaluation remain open; real local-model quality is not verified. |
+| 4 | Memory Search | Offline fixture verified | Keyword and real BGE semantic/hybrid retrieval ran on a labeled fixture. Vague-query and no-answer behavior on representative libraries still need acceptance. |
 | 5 | Universal File Preview | Partially implemented | Supported text, PDF, image/media and Office extraction paths exist with parser bounds and source references. Format-by-format fidelity, malformed/encrypted media, large-file behavior, accessibility and Windows visual review remain open. |
 | 6 | Screenshot Intelligence | Implemented — real-model verification pending | OCR, perceptual similarity, color and optional pinned CLIP artifacts are implemented. CLIP weights were not exercised; evaluate labeled queries, cancellation, resource use and persistence on Windows. |
 | 7 | Personal Knowledge Graph | Implemented — manual verification pending | Evidence-based graph generation, bounded results, cache and export shape have automated coverage. Check keyboard/pointer use, large graph responsiveness and export on Windows. |
@@ -50,13 +85,13 @@ Status names follow the completion tracker. “Implemented — manual verificati
 | 10 | Document Version Intelligence | Implemented — manual verification pending | Exact/near duplicate and group APIs are implemented. Verify grouping persistence, comparison correctness, keyboard access and false-positive review on Windows. |
 | 11 | Digital Declutter | Implemented — manual verification pending | Sensitive-path filtering and indexed identity checks exist; cleanup only uses OS Recycle Bin and per-file confirmation. Verify Recycle Bin/restore, locked files, race behavior, cancel and partial failures on Windows. |
 | 12 | Memory Rediscovery | Implemented — manual verification pending | Deterministic tests cover stale references, explanations, diversity, saved-project evidence and local pause/dismiss. Relevance and persistence need review with a real library. |
-| 13 | Ask Your Files | Implemented — real-model verification pending | Scope/citation/prompt-injection, consent, installed model selection and session deletion are covered in backend tests. Ollama was unavailable, so no actual answer-quality, restart, cancellation or citation-navigation run was performed. |
+| 13 | Ask Your Files | Local-model smoke passed | Actual streaming, a correct source citation, folder/project scoping, cancellation and conversation deletion across renderer reload passed on a synthetic fixture. The longer project comparison returned insufficient evidence. Target-device quality and citation navigation remain open. |
 | 14 | Additional Content Support | Partially implemented | Bounded extraction and one upstream `.doc`, `.ppt`, `.xls` smoke fixture each passed under Tika 4.3.0 on Java 23. Java 25 LTS detection passed, but Tika was not installed/tested against Java 25 in this continuation. Tika is opt-in, its same-user filesystem/network risk is disclosed in Privacy Center, and it is not OS-isolated. Do not describe it as sandboxed. |
 | 15 | Dashboard and User Experience | Implemented — manual verification pending | Dashboard uses local report/category totals, recent indexed files, pins, saved projects, search history, rediscovery results, live index status and local Ollama status; sample content is labeled fictional. Onboarding is eight steps, skippable/persisted, explains optional AI and links to folder setup, indexing preferences and first search. Screen-reader, full keyboard/focus, contrast, reduced-motion, resizing and interaction review remain. |
 
 No arbitrary completion percentage is assigned. No feature is marked “Verified complete” because its full acceptance criteria include target-environment checks that have not been evidenced here.
 
-## Verification performed in this environment
+## Earlier alpha verification
 
 - Final `npm run test:all`: Electron/renderer **11 passed**; backend **119 passed, 1 skipped**. The skipped symlink-retarget fixture could not create a Windows symlink because the environment denied the required privilege (WinError 1314); the reparse/symlink refusal path remains manually unverified on Windows.
 - `npm test`: **11 passed**. `package.json` now provides canonical `test`, `test:backend` and `test:all` commands; the Windows backend runner uses a shell wrapper because direct Node-child execution triggers a native `_sqlite3` DLL initialization failure in this environment.
@@ -105,7 +140,7 @@ Release automation now retains candidate builds as workflow artifacts only. It d
 2. Complete screen-reader, keyboard-only, focus restoration, reduced-motion, contrast and resizing checks; add UI automation/accessibility checks where practical.
 3. Run real CLIP, faster-whisper and Ollama workflows with labeled fixtures; record quality, resources, cancellation and restart behavior. A mock is not evidence of inference quality.
 4. Decide the public-release policy for unsandboxed optional Tika. Keep Tika disabled and exclude it from the initial public build until its same-user filesystem/network access is isolated or formally accepted. Repeat the manual parser checklist using supported Java 25 LTS (Temurin or another supported distribution); Java 23.0.1 is out of support and the packaged app does not bundle Java.
-5. Review and resolve or explicitly accept the full npm audit findings in build tooling (11 moderate, 1 high). Do not use an unverified major override/downgrade.
+5. Resolve or explicitly accept the remaining build-tool and Python dependency findings listed in the candidate audit. Validate any out-of-range dependency upgrade before adoption.
 
 ## Non-blocking but required documentation work
 

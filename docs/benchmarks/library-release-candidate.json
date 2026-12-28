@@ -1,0 +1,78 @@
+{
+  "benchmark": "RecallX synthetic project-document SQLite search and staging",
+  "environment": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "machine": "AMD64",
+    "python": "3.13.9",
+    "sqlite": "3.51.0",
+    "logical_cpu_count": 12
+  },
+  "memory_note": "Process RSS is sampled working-set/RSS and includes native SQLite; sampling may miss very brief peaks. Python traced bytes exclude native allocations.",
+  "dataset_note": "Deterministic synthetic project documents with varied topics, names, sizes, dates, and a known 1-in-23 relevant subset. This measures SQLite staging/search, not disk extraction, OCR, embeddings, or a user's real files.",
+  "runs": [
+    {
+      "files": 1000,
+      "staging_seconds": 0.723,
+      "commit_seconds": 0.236,
+      "first_search_seconds": 0.3376,
+      "cached_search_seconds": 0.0307,
+      "results_returned": 44,
+      "known_relevant_files": 44,
+      "recall_at_100": 1.0,
+      "starting_process_rss_bytes": 27717632,
+      "peak_process_rss_bytes": 32321536,
+      "incremental_peak_process_rss_bytes": 4603904,
+      "peak_python_traced_bytes": 989042
+    },
+    {
+      "files": 10000,
+      "staging_seconds": 4.724,
+      "commit_seconds": 2.573,
+      "first_search_seconds": 1.1272,
+      "cached_search_seconds": 0.03967,
+      "results_returned": 100,
+      "known_relevant_files": 435,
+      "recall_at_100": 0.2299,
+      "starting_process_rss_bytes": 29380608,
+      "peak_process_rss_bytes": 38707200,
+      "incremental_peak_process_rss_bytes": 9326592,
+      "peak_python_traced_bytes": 2362184
+    },
+    {
+      "files": 100000,
+      "staging_seconds": 53.221,
+      "commit_seconds": 38.55,
+      "first_search_seconds": 1.0658,
+      "cached_search_seconds": 0.03451,
+      "results_returned": 100,
+      "known_relevant_files": 4348,
+      "recall_at_100": 0.023,
+      "starting_process_rss_bytes": 31416320,
+      "peak_process_rss_bytes": 65470464,
+      "incremental_peak_process_rss_bytes": 34054144,
+      "peak_python_traced_bytes": 17904901
+    }
+  ],
+  "disk_scan_runs": [
+    {
+      "files_requested": 1000,
+      "files_seen": 1000,
+      "supported_count": 1000,
+      "errors_count": 0,
+      "fixture_creation_seconds": 5.647,
+      "scan_extract_and_stage_seconds": 47.934,
+      "database_commit_seconds": 0.145,
+      "indexing_files_per_second": 20.9,
+      "first_search_seconds": 0.145,
+      "search_results_returned": 44,
+      "unchanged_rescan_seconds": 9.417,
+      "unchanged_rescan_files_per_second": 106.2,
+      "unchanged_rescan_extraction_calls": 0,
+      "unchanged_rescan_commit_seconds": 0.5,
+      "starting_process_rss_bytes": 71122944,
+      "peak_process_rss_bytes": 96358400,
+      "incremental_peak_process_rss_bytes": 25235456,
+      "peak_python_traced_bytes": 14949302
+    }
+  ]
+}

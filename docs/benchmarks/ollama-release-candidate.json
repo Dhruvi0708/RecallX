@@ -1,0 +1,74 @@
+{
+  "model": "qwen2.5:1.5b-instruct",
+  "reported_loaded_bytes": 1360758046,
+  "reported_vram_bytes": 1360758046,
+  "cases": [
+    {
+      "name": "folder-grounding",
+      "status": 200,
+      "first_delta_seconds": 1.477,
+      "total_seconds": 1.932,
+      "delta_count": 15,
+      "sources": [
+        {
+          "file_id": 2,
+          "name": "northstar-launch-plan.md",
+          "snippet": "# [[Northstar]] [[Launch]] [[Plan]]\n\n[[Northstar]] Studio is a fictional design team. [[Launch]] [[checkpoint]]: Friday. The project covers customer onboarding … "
+        },
+        {
+          "file_id": 1,
+          "name": "northstar-launch-plan-copy.md",
+          "snippet": "# [[Northstar]] [[Launch]] [[Plan]]\n\n[[Northstar]] Studio is a fictional design team. [[Launch]] [[checkpoint]]: Friday. The project covers customer onboarding … "
+        },
+        {
+          "file_id": 3,
+          "name": "northstar-release-notes.md",
+          "snippet": "# [[Northstar]] Release Notes\n\n[[Northstar]] Studio release [[planning]] covers the Friday [[checkpoint]] and the customer onboarding dashboard."
+        }
+      ],
+      "answer": "The launch checkpoint in the Northstar Launch Plan is Friday. [1]",
+      "errors": []
+    },
+    {
+      "name": "project-comparison",
+      "status": 200,
+      "first_delta_seconds": 0.233,
+      "total_seconds": 0.236,
+      "delta_count": 1,
+      "sources": [],
+      "answer": "I couldn’t find indexed passages that answer this question. Try different wording or scan another folder.",
+      "errors": []
+    },
+    {
+      "name": "project-short-query",
+      "status": 200,
+      "first_delta_seconds": 0.511,
+      "total_seconds": 1.018,
+      "delta_count": 28,
+      "sources": [
+        {
+          "file_id": 3,
+          "name": "northstar-release-notes.md",
+          "snippet": "# [[Northstar]] Release Notes\n\n[[Northstar]] Studio release planning covers the Friday checkpoint and the customer [[onboarding]] dashboard."
+        },
+        {
+          "file_id": 2,
+          "name": "northstar-launch-plan.md",
+          "snippet": "# [[Northstar]] Launch Plan\n\n[[Northstar]] Studio is a fictional design team. Launch checkpoint: Friday. The project covers customer [[onboarding]] … "
+        }
+      ],
+      "answer": "The Northstar onboarding process is covered in the Northstar release notes and the Northstar launch plan. [1] and [2]",
+      "errors": []
+    },
+    {
+      "name": "empty-project",
+      "status": 200,
+      "first_delta_seconds": 0.344,
+      "total_seconds": 0.346,
+      "delta_count": 1,
+      "sources": [],
+      "answer": "I couldn’t find indexed passages that answer this question. Try different wording or scan another folder.",
+      "errors": []
+    }
+  ]
+}

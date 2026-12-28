@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are developed on the latest version in the `main` branch. Download releases only from the official RecallX GitHub repository.
+Security fixes are developed on the `main` branch. The Windows 0.1.0 candidate is distributed privately through the maintainer. Use the checksum manifest for that exact build. Public release is subject to the [current release security gates](docs/RELEASE_READINESS.md).
 
 ## Reporting a vulnerability
 

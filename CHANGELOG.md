@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Windows 0.1.0 private beta candidate
+
+- Fixed a Versions view crash while discovery data is loading. Late responses now stay associated with the requested tab.
+- Fixed the empty dashboard shortcut to the timeline and improved Preferences keyboard focus and Escape behavior.
+- Added packaged checks for onboarding, About version display, focus restoration, and Versions navigation.
+- Refreshed the [search evaluation](docs/BENCHMARKS.md), [test guide](docs/PRIVATE_BETA_GUIDE.md), and [release gates](docs/RELEASE_READINESS.md). Optional AI and Tika remain subject to separate verification.
+
 - Added Quick Recall, an always-on-top search window opened with `Ctrl+Shift+Space`, plus keyboard navigation, file open/reveal, path and text copy, local recents, and a system tray menu.
 - Added automatic incremental indexing for selected folders, including create, modify, delete, rename, and move events. A debounced SQLite queue survives restarts, retries failed events up to five times, and exposes local watcher health.
 - Added a knowledge timeline for browsing indexed files by last-modified date, with time range, folder, and file type filters.
