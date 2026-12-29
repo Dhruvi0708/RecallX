@@ -17,7 +17,9 @@ See RecallX **0.1.0 beta candidate** in action with English narration, on-screen
 
 ## Download for Windows
 
-The current **0.1.0 Windows 11 x64** installer is a private beta candidate. The verified installer is **252,825,837 bytes (241.1 MiB)**. Obtain `RecallX-0.1.0-Windows-x64.exe` and its matching `SHA256SUMS.txt` from the maintainer. Public distribution is pending the [release gates](docs/RELEASE_READINESS.md).
+**[Request the Windows installer from the maintainer](https://github.com/Dhruvi0708)** · [Build the installer from source](RELEASE_GUIDE.md#local-package-commands)
+
+The **RecallX 0.1.0 Windows 11 x64** installer is a private beta candidate. Ask the maintainer for `RecallX-0.1.0-Windows-x64.exe` (241.1 MiB) and its matching `SHA256SUMS.txt`. Public downloads are pending the [release gates](docs/RELEASE_READINESS.md).
 
 1. In the download folder, run `Get-FileHash .\RecallX-0.1.0-Windows-x64.exe -Algorithm SHA256` in PowerShell and compare the full hash with `SHA256SUMS.txt`.
 2. Run the matching installer as your Windows user and start RecallX from the Start menu. The installer is unsigned, so Windows may show an unknown-publisher warning. Verify the source and checksum before running it.
